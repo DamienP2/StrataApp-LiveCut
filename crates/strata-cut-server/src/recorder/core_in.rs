@@ -360,7 +360,7 @@ fn keep_asking(key: String, stop: Arc<AtomicBool>) {
 pub fn pump(mut r: Recording, video: PathBuf, audio: PathBuf, stop: Arc<AtomicBool>) -> End {
     let broken = Arc::new(AtomicBool::new(false));
     let (vtx, vrx) = std::sync::mpsc::sync_channel::<Vec<u8>>(8);
-    let (atx, arx) = std::sync::mpsc::sync_channel::<Vec<u8>>(64);
+    let (atx, arx) = std::sync::mpsc::sync_channel::<Vec<u8>>(250);
     writer(video, vrx, stop.clone(), broken.clone());
     writer(audio, arx, stop.clone(), broken.clone());
     let asked = Arc::new(AtomicBool::new(false));
@@ -385,6 +385,30 @@ pub fn pump(mut r: Recording, video: PathBuf, audio: PathBuf, stop: Arc<AtomicBo
     let mut held_samples = 0u64;
     let mut checked = Instant::now();
     let (mut repeated, mut resynced) = (0u64, 0u64);
+    // Pictures the encoder could not take in time: the next ones go in their place as many times,
+    // so that the pictures stay as long as the sound. The sound always goes (the encoder reads its
+    // two inputs in turn: it needs it to start, and it keeps the time).
+    let mut owed = 0u64;
+    let mut late = 0u64;
+    let begun = Instant::now();
+    // A picture and its sound to the encoder; false: it stopped.
+    let give = |picture: &Vec<u8>, sound: Vec<u8>, owed: &mut u64, late: &mut u64| -> bool {
+        match vtx.try_send(picture.clone()) {
+            Ok(()) => {
+                while *owed > 0 && vtx.try_send(picture.clone()).is_ok() {
+                    *owed -= 1;
+                }
+            }
+            Err(std::sync::mpsc::TrySendError::Full(_)) => {
+                *owed += 1;
+                if begun.elapsed() > Duration::from_secs(5) {
+                    *late += 1;
+                }
+            }
+            Err(std::sync::mpsc::TrySendError::Disconnected(_)) => return false,
+        }
+        atx.send(sound).is_ok()
+    };
     let mut last_report = Instant::now();
     let failed = || End::Failed("the encoder stopped".into());
     loop {
@@ -475,7 +499,7 @@ pub fn pump(mut r: Recording, video: PathBuf, audio: PathBuf, stop: Arc<AtomicBo
                     base += a.channels;
                 }
                 let bytes: Vec<u8> = frame_pcm.iter().flat_map(|x| x.to_le_bytes()).collect();
-                if vtx.send(picture.clone()).is_err() || atx.send(bytes).is_err() {
+                if !give(&picture, bytes, &mut owed, &mut late) {
                     return failed();
                 }
                 next = Some(g + per);
@@ -496,7 +520,7 @@ pub fn pump(mut r: Recording, video: PathBuf, audio: PathBuf, stop: Arc<AtomicBo
             if held_samples < due {
                 held_samples += 1;
                 let n = (at(per) as usize).max(1);
-                if vtx.send(picture.clone()).is_err() || atx.send(vec![0u8; n * ch * 4]).is_err() {
+                if !give(&picture, vec![0u8; n * ch * 4], &mut owed, &mut late) {
                     return failed();
                 }
                 continue;
@@ -506,10 +530,13 @@ pub fn pump(mut r: Recording, video: PathBuf, audio: PathBuf, stop: Arc<AtomicBo
         }
         if last_report.elapsed() > Duration::from_secs(60) {
             last_report = Instant::now();
-            if repeated + resynced > 0 {
-                tracing::warn!("core {}: the last minute, {repeated} picture(s) lost before they were read (repeated), {resynced} time(s) set on the Core's writer again", r.source.label);
+            if repeated + resynced + late > 0 {
+                tracing::warn!(
+                    "core {}: the last minute, {repeated} picture(s) lost before they were read (repeated), {late} the encoder could not take in time (repeated; the server is short of processor), {resynced} time(s) set on the Core's writer again",
+                    r.source.label
+                );
             }
-            (repeated, resynced) = (0, 0);
+            (repeated, resynced, late) = (0, 0, 0);
         }
         std::thread::sleep(Duration::from_millis(2));
     }
