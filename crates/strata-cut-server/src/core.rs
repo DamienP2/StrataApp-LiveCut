@@ -167,10 +167,6 @@ impl Core {
         }
     }
 
-    pub fn app(&self) -> &str {
-        &self.app
-    }
-
     fn answer(
         path: &str,
         res: Result<ureq::http::Response<ureq::Body>, ureq::Error>,

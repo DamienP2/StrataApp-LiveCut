@@ -3,15 +3,14 @@
 //! mixer makes to H.264 and AAC in MPEG-TS) and the relay the lives read. The decoder comes and
 //! goes with the source; the encoder, made again only if it stops, and the lives do not.
 use std::{
-    io::Write,
-    net::{Ipv4Addr, TcpListener, UdpSocket},
+    net::{Ipv4Addr, UdpSocket},
     process::Stdio,
     sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
-        mpsc::{channel, Receiver, RecvTimeoutError},
+        mpsc::{channel, RecvTimeoutError},
         Arc, Mutex,
     },
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use tokio::{
@@ -369,84 +368,35 @@ impl Drop for Watch {
     }
 }
 
-// ---------------------------------------------------------------- the encoder
+// ---------------------------------------------------------------- the programme in MXL
 
-/// The encoder: the mixer's pictures and sound (raw, over TCP: their timestamps are their count,
-/// so they stay in step), H.264 and AAC in MPEG-TS to the programme's relay.
-fn encoder_args(sh: &Shape, video: u16, audio: u16, out: u16) -> Vec<String> {
-    let s = crate::util::strs;
-    let (w, h, fps, k) = (sh.w, sh.h, sh.rate.fps(), sh.kbps);
-    let rate = format!("{}/{}", sh.rate.num, sh.rate.den);
-    let mut a = s(&["-hide_banner", "-nostdin", "-nostats", "-loglevel", "error"]);
-    // Raw inputs, all known: not probed (probing one, FFmpeg reads nothing of the other, while
-    // the mixer, the first one full, sends nothing more to either: neither would ever come).
-    let raw = [
-        "-probesize",
-        "32",
-        "-analyzeduration",
-        "0",
-        "-fpsprobesize",
-        "0",
-    ];
-    a.extend(s(&raw));
-    a.extend(s(&[
-        "-thread_queue_size",
-        "64",
-        "-f",
-        "rawvideo",
-        "-pix_fmt",
-        "yuv420p",
-        "-s",
-        &format!("{w}x{h}"),
-        "-framerate",
-        &rate,
-        "-i",
-    ]));
-    a.push(format!("tcp://127.0.0.1:{video}"));
-    a.extend(s(&raw));
-    a.extend(s(&[
-        "-thread_queue_size",
-        "256",
-        "-f",
-        "f32le",
-        "-ar",
-        "48000",
-        "-ac",
-        "2",
-        "-i",
-    ]));
-    a.push(format!("tcp://127.0.0.1:{audio}"));
-    // Above 30 a second (50, 60), twice the pictures: a quicker preset keeps up.
-    let preset = if fps > 30 { "superfast" } else { "veryfast" };
-    a.extend(s(&[
-        "-map",
-        "0:v",
-        "-map",
-        "1:a",
-        "-c:v",
-        "libx264",
-        "-preset",
-        preset,
-        "-profile:v",
-        "high",
-        "-pix_fmt",
-        "yuv420p",
-    ]));
-    // Constant (CBR): what the lives that copy it send (platforms and SRT receivers ask for it).
-    a.extend(crate::recorder::rate_args(k, true));
-    a.extend(s(&["-g", &(fps * 2).to_string(), "-sc_threshold", "0"]));
-    a.extend(s(&[
-        "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
-    ]));
-    a.extend(crate::recorder::muxrate_args(k, 192, true));
-    a.extend(s(&["-f", "mpegts"]));
-    a.push(format!("udp://127.0.0.1:{out}?pkt_size=1316"));
-    a
+/// The MXL flow of a source's programme: what the lives send (the Core reads it, encodes it and
+/// sends it to each destination, `crate::streams`). Its sound: `<flow>/audio`, stereo.
+pub fn program_flow(source: &str) -> String {
+    format!("stream-out/{}-prog-{}", crate::core::app_id(), source).to_ascii_lowercase()
 }
 
-/// The encoder, made again if it stops, until the programme ends.
-pub async fn encode(
-    ffmpeg: String,
+/// A frame of the mixer (YUV 4:2:0) as UYVY 4:2:2 (each chroma line used for two lines).
+fn yuv420_to_uyvy(src: &[u8], w: usize, h: usize, out: &mut Vec<u8>) {
+    out.resize(w * h * 2, 0);
+    let (cw, ch) = (w / 2, h / 2);
+    let (y, rest) = src.split_at((w * h).min(src.len()));
+    let (u, v) = rest.split_at((cw * ch).min(rest.len()));
+    for row in 0..h {
+        let yl = &y[row * w..(row + 1) * w];
+        let c = (row / 2).min(ch.saturating_sub(1)) * cw;
+        let o = &mut out[row * w * 2..(row + 1) * w * 2];
+        for x in 0..cw {
+            o[4 * x] = u.get(c + x).copied().unwrap_or(128);
+            o[4 * x + 1] = yl[2 * x];
+            o[4 * x + 2] = v.get(c + x).copied().unwrap_or(128);
+            o[4 * x + 3] = yl[2 * x + 1];
+        }
+    }
+}
+
+/// The programme written in MXL, made again if it stops, until the programme ends.
+pub async fn publish(
     r: Arc<Runner>,
     sh: Shape,
     sink: Arc<Mutex<Option<Sink>>>,
@@ -456,7 +406,10 @@ pub async fn encode(
         if *stop.borrow() {
             return;
         }
-        if let Err(e) = encode_once(&ffmpeg, &r, &sh, &sink, &mut stop).await {
+        let (r2, sink2, stop2) = (r.clone(), sink.clone(), stop.clone());
+        let ended =
+            tokio::task::spawn_blocking(move || publish_once(&r2, &sh, &sink2, &stop2)).await;
+        if let Ok(Err(e)) = ended {
             tracing::warn!("programme: {e}");
             *r.failed.lock().unwrap() = e;
         }
@@ -468,149 +421,80 @@ pub async fn encode(
     }
 }
 
-async fn encode_once(
-    ffmpeg: &str,
+fn publish_once(
     r: &Arc<Runner>,
     sh: &Shape,
     sink: &Arc<Mutex<Option<Sink>>>,
-    stop: &mut watch::Receiver<bool>,
+    stop: &watch::Receiver<bool>,
 ) -> Result<(), String> {
-    let listen = || TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).map_err(|e| e.to_string());
-    let (lv, la) = (listen()?, listen()?);
-    let port = |l: &TcpListener| l.local_addr().map(|a| a.port()).map_err(|e| e.to_string());
-    let (vp, ap) = (port(&lv)?, port(&la)?);
-    let out = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).map_err(|e| e.to_string())?;
-    let op = out.local_addr().map_err(|e| e.to_string())?.port();
-    let done = Arc::new(AtomicBool::new(false));
-    let _end = Ends(done.clone());
-    let (vtx, vrx) = channel();
-    let (atx, arx) = channel();
+    let mxl = crate::core::mxl()
+        .ok_or("MXL is not available on this server: the Core cannot send the programme")?;
+    let flow = program_flow(&r.source);
+    let label = format!("LiveCut {}", r.source);
+    let video = strata_mxl::Video {
+        width: sh.w,
+        height: sh.h,
+        rate: (sh.rate.num, sh.rate.den.max(1)),
+        interlaced: false,
+    };
+    let mut vw = mxl.video_writer(strata_mxl::flow_id(&flow), &label, &video)?;
+    let mut aw = mxl.audio_writer(strata_mxl::flow_id(&format!("{flow}/audio")), &label, 2)?;
+    let (vtx, vrx) = channel::<Vec<u8>>();
+    let (atx, arx) = channel::<Vec<u8>>();
     let queued = [Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0))];
     let dead = Arc::new(AtomicBool::new(false));
-    write_to(lv, vrx, queued[0].clone(), done.clone(), dead.clone());
-    write_to(la, arx, queued[1].clone(), done.clone(), dead.clone());
-    relay(out, r.clone(), done.clone());
-    // A second waiting at most (the encoder starting, the server busy).
+    // A second waiting at most (the server busy).
     *sink.lock().unwrap() = Some(Sink {
         video: vtx,
         audio: atx,
-        queued,
+        queued: queued.clone(),
         most: sh.rate.fps() as usize,
         dead: dead.clone(),
     });
-    // Its timestamps begin again: the lives connect again.
+    // Written anew: the lives read it again.
     r.epoch.fetch_add(1, Ordering::Relaxed);
-    let mut cmd = Command::new(ffmpeg);
-    cmd.args(encoder_args(sh, vp, ap, op))
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| format!("cannot start {ffmpeg}: {e}"))?;
-    crate::procs::tag(
-        child.id(),
+    crate::procs::tag_thread(
         format!("streamer:{}", r.source),
-        "Programme encoding",
+        "Programme to the Core (MXL)",
     );
-    let last = last_words(&mut child);
-    let mut look = tokio::time::interval(Duration::from_millis(500));
+    let (w, h) = (sh.w as usize, sh.h as usize);
+    let mut uyvy = Vec::new();
     loop {
-        tokio::select! {
-            status = child.wait() => {
-                let why = last.lock().unwrap().last().cloned().unwrap_or_else(|| format!("{status:?}"));
-                return Err(format!("the encoder stopped: {why}"));
-            }
-            _ = stop.changed() => {
-                let _ = child.kill().await;
-                return Ok(());
-            }
-            // One of its inputs broke (nothing would be sent to it any more): made again.
-            _ = look.tick() => {
-                if dead.load(Ordering::Relaxed) {
-                    let _ = child.kill().await;
-                    return Err("the encoder's input broke: made again".into());
-                }
+        if *stop.borrow() {
+            return Ok(());
+        }
+        let picture = match vrx.recv_timeout(Duration::from_millis(500)) {
+            Ok(p) => p,
+            Err(RecvTimeoutError::Timeout) => continue,
+            Err(RecvTimeoutError::Disconnected) => return Ok(()),
+        };
+        queued[0].fetch_sub(1, Ordering::Relaxed);
+        // Its sound comes with it (the mixer sends both, a frame at a time).
+        let sound = arx.recv_timeout(Duration::from_millis(500)).ok();
+        if sound.is_some() {
+            queued[1].fetch_sub(1, Ordering::Relaxed);
+        }
+        yuv420_to_uyvy(&picture, w, h, &mut uyvy);
+        if let Err(e) = vw.write_uyvy(&uyvy, w * 2) {
+            dead.store(true, Ordering::Relaxed);
+            return Err(e);
+        }
+        if let Some(bytes) = sound {
+            let pcm: Vec<f32> = bytes
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|b| f32::from_le_bytes(*b))
+                .collect();
+            // At the instant of its picture: the sound stays on it.
+            let at = vw.last_frame_audio_index().unwrap_or_else(|| aw.now());
+            if let Err(e) = aw.write_at(at, &pcm) {
+                dead.store(true, Ordering::Relaxed);
+                return Err(e);
             }
         }
+        r.last_packet.store(now_ms(), Ordering::Relaxed);
     }
-}
-
-/// Writes what the mixer makes to the encoder that connects (the first that does), counting
-/// down what waits. Ends when the run ends; when the encoder is gone, or broke the link, `dead`.
-fn write_to(
-    listener: TcpListener,
-    rx: Receiver<Vec<u8>>,
-    queued: Arc<AtomicUsize>,
-    done: Arc<AtomicBool>,
-    dead: Arc<AtomicBool>,
-) {
-    let _ = std::thread::Builder::new()
-        .name("program-write".into())
-        .spawn(move || {
-            let _ = listener.set_nonblocking(true);
-            let mut stream = loop {
-                if done.load(Ordering::Relaxed) {
-                    return;
-                }
-                match listener.accept() {
-                    Ok((s, _)) => break s,
-                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                        std::thread::sleep(Duration::from_millis(10))
-                    }
-                    Err(_) => {
-                        dead.store(true, Ordering::Relaxed);
-                        return;
-                    }
-                }
-            };
-            let _ = stream.set_nonblocking(false);
-            let _ = stream.set_nodelay(true);
-            loop {
-                match rx.recv_timeout(Duration::from_millis(500)) {
-                    Ok(b) => {
-                        let ok = stream.write_all(&b).is_ok();
-                        queued.fetch_sub(1, Ordering::Relaxed);
-                        if !ok {
-                            if !done.load(Ordering::Relaxed) {
-                                dead.store(true, Ordering::Relaxed);
-                            }
-                            return;
-                        }
-                    }
-                    Err(RecvTimeoutError::Timeout) if !done.load(Ordering::Relaxed) => {}
-                    Err(_) => return,
-                }
-            }
-        });
-}
-
-/// Copies the programme to the lives that read it (looked at again every 100 ms: by time, a still
-/// picture makes few packets).
-fn relay(sock: UdpSocket, r: Arc<Runner>, done: Arc<AtomicBool>) {
-    let _ = sock.set_read_timeout(Some(Duration::from_millis(200)));
-    let _ = std::thread::Builder::new()
-        .name("program-relay".into())
-        .spawn(move || {
-            crate::procs::tag_thread(format!("streamer:{}", r.source), "Relay to the lives");
-            let mut buf = vec![0u8; 65536];
-            let mut taps: Vec<u16> = Vec::new();
-            let mut looked: Option<Instant> = None;
-            while !done.load(Ordering::Relaxed) {
-                let Some(n) = received(&sock, &mut buf) else {
-                    continue;
-                };
-                if looked.is_none_or(|t| t.elapsed() >= Duration::from_millis(100)) {
-                    looked = Some(Instant::now());
-                    taps = r.taps.lock().unwrap().iter().map(|t| t.1).collect();
-                    r.last_packet.store(now_ms(), Ordering::Relaxed);
-                }
-                for &port in &taps {
-                    let _ = sock.send_to(&buf[..n], (Ipv4Addr::LOCALHOST, port));
-                }
-            }
-        });
 }
 
 // ---------------------------------------------------------------- helpers
@@ -745,19 +629,19 @@ mod tests {
                 && d.contains(&"[t0]".to_string())
                 && d.contains(&"tcp://127.0.0.1:7001".to_string())
         );
-        let e = encoder_args(&radio, 1, 2, 3);
-        assert!(
-            e.windows(2).any(|w| w == ["-framerate", "30000/1001"])
-                && e.windows(2).any(|w| w == ["-g", "60"])
+        assert_eq!(
+            program_flow("AbC123"),
+            format!("stream-out/{}-prog-abc123", crate::core::app_id())
         );
-        let e = encoder_args(&sh, 1, 2, 3);
-        assert!(
-            e.contains(&"tcp://127.0.0.1:1".to_string())
-                && e.contains(&"tcp://127.0.0.1:2".to_string())
-        );
-        assert!(
-            e.contains(&"udp://127.0.0.1:3?pkt_size=1316".to_string())
-                && e.windows(2).any(|w| w == ["-b:v", "8000k"])
+        let _ = &radio;
+        // The mixer's 4:2:0 as UYVY: each chroma line for two lines.
+        let (w, h) = (4usize, 2usize);
+        let frame: Vec<u8> = vec![10, 11, 12, 13, 20, 21, 22, 23, 100, 101, 200, 201];
+        let mut out = Vec::new();
+        yuv420_to_uyvy(&frame, w, h, &mut out);
+        assert_eq!(
+            out,
+            vec![100, 10, 200, 11, 101, 12, 201, 13, 100, 20, 200, 21, 101, 22, 201, 23]
         );
     }
 }

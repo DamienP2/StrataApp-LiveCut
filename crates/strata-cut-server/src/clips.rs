@@ -1377,7 +1377,7 @@ fn allowed(s: &Shared, me: &crate::auth::User, id: &str, act: &str) -> ApiResult
         .find(|c| c.id == id)
         .cloned()
         .ok_or_else(|| not_found("clip"))?;
-    let groups = crate::groups::of(&me);
+    let groups = crate::groups::of(me);
     if clip.may(me, &groups, act) {
         Ok(clip)
     } else if clip.visible(me, &groups) {
@@ -1628,10 +1628,9 @@ mod tests {
 
     #[test]
     fn who_sees_a_clip() {
-        use crate::auth::{Role, User};
-        let ana = User::without_password("ana".into(), "Ana".into(), Role::Operator, String::new());
-        let bob = User::without_password("bob".into(), "Bob".into(), Role::Viewer, String::new());
-        let boss = User::without_password("boss".into(), String::new(), Role::Admin, String::new());
+        let ana = crate::auth::test_user("ana", false, &[]);
+        let bob = crate::auth::test_user("bob", false, &[]);
+        let boss = crate::auth::test_user("boss", true, &[]);
         let mut c = Clip {
             id: "c".into(),
             name: "x".into(),

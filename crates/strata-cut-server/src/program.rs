@@ -475,8 +475,6 @@ pub(crate) struct Change {
 pub struct Runner {
     /// Its source (the recorder's id).
     pub source: String,
-    /// The lives reading it (as `Rec::taps`).
-    pub taps: Mutex<Vec<(u64, u16)>>,
     pub(crate) last_packet: AtomicI64,
     users: AtomicUsize,
     tx: mpsc::UnboundedSender<Change>,
@@ -606,7 +604,6 @@ impl Programs {
         let (tx, rx) = mpsc::unbounded_channel();
         let r = Arc::new(Runner {
             source: source.to_string(),
-            taps: Mutex::new(Vec::new()),
             last_packet: AtomicI64::new(0),
             users: AtomicUsize::new(1),
             failed: Mutex::new(String::new()),
@@ -713,8 +710,7 @@ impl Programs {
         let key = rand_key();
         rec.taps.lock().unwrap().push((key, watch.port));
         let _untap = Untap(rec.clone(), key);
-        tokio::spawn(crate::engine::encode(
-            ffmpeg.clone(),
+        tokio::spawn(crate::engine::publish(
             r.clone(),
             sh,
             sink,

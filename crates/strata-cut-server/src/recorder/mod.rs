@@ -1931,7 +1931,10 @@ mod tests {
 
     #[test]
     fn loop_needs() {
-        let mut c: RecorderConfig = serde_json::from_str(r#"{"name":"a","protocol":"udp","url":"udp://239.1.1.1:5000","loopHours":24,"bitrate":10}"#).unwrap();
+        let mut c: RecorderConfig = serde_json::from_str(
+            r#"{"name":"a","protocol":"core","url":"stream-in/cam1","loopHours":24,"bitrate":10}"#,
+        )
+        .unwrap();
         // (10 + 1.5) Mb/s × 24 h × 1.05 ≈ 130 GB
         assert_eq!(loop_need(&c, 0).map(|b| b / 1_000_000_000), Some(130));
         // the measured bitrate wins

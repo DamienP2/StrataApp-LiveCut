@@ -1,7 +1,9 @@
 //! Streaming (Streamer page): a source sent live to destinations (Système › Destinations: RTMP,
-//! RTMPS or SRT encoders and platforms), each by its own FFmpeg reading the source's programme
-//! (the Streamer's image, overlay and sound, `program.rs`) from its relay (`Runner::taps`):
-//! starting or stopping one never touches the recording.
+//! RTMPS or SRT encoders and platforms). The source's programme (the Streamer's image, overlay
+//! and sound, `program.rs`) is written in MXL (`engine::program_flow`); each live is a network
+//! output of the Core (`/api/streams/app/outputs`), which reads it, encodes it and sends it, and
+//! tries again by itself when the link falls: starting or stopping one never touches the
+//! recording.
 //!
 //! A destination's secrets (stream key, SRT passphrase) are masked for everyone; an operator
 //! sees only its name, its type, its server's host and what the admin hands to them (a key
@@ -14,7 +16,6 @@
 use std::{
     collections::{HashMap, VecDeque},
     path::{Path, PathBuf},
-    process::Stdio,
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc, Mutex,
@@ -29,7 +30,7 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use tokio::{io::AsyncBufReadExt, process::Command, sync::watch};
+use tokio::sync::watch;
 
 use crate::{
     api::{bad, not_found, require, ApiResult},
@@ -174,91 +175,79 @@ fn effective(d: &Destination, o: &Overrides) -> Result<Destination, String> {
     Ok(d)
 }
 
-/// The address FFmpeg sends to (with the key; never written in the journal).
+/// The address the Core sends to, with the key (for hiding it in what is said).
 fn target(d: &Destination) -> String {
-    if d.srt() {
-        let mut extra = format!(
-            "mode=caller&latency={}&pkt_size=1316",
-            d.latency.max(20) as u64 * 1000
-        );
-        if !d.passphrase.is_empty() {
-            extra.push_str(&format!("&passphrase={}", urlencode(&d.passphrase)));
-        }
-        let sep = if d.url.contains('?') { '&' } else { '?' };
-        format!("{}{sep}{extra}", d.url)
-    } else if d.key.is_empty() {
+    if d.srt() || d.key.is_empty() {
         d.url.clone()
     } else {
         format!("{}/{}", d.url.trim_end_matches('/'), d.key)
     }
 }
 
-use crate::util::urlencode;
-
-/// The encoding of a destination (`video_codec`: the source's, as received).
-fn output_args(d: &Destination) -> Vec<String> {
-    let s = crate::util::strs;
-    let mut a = s(&["-map", "0:v:0", "-map", "0:a:0?"]);
-    // The programme is H.264 and AAC already: sent as it is, or encoded again at the
-    // destination's own bitrate and height.
-    let encode = d.encode == "h264";
-    if encode {
-        let k = if d.video_kbps > 0 { d.video_kbps } else { 6000 };
-        let scale = if d.height > 0 {
-            format!(",scale=-2:{}", d.height)
-        } else {
-            String::new()
-        };
-        a.extend(s(&[
-            "-vf",
-            &format!("yadif=deint=interlaced{scale},format=yuv420p"),
-            "-c:v",
-            "libx264",
-            "-preset",
-            "veryfast",
-            "-profile:v",
-            "high",
-        ]));
-        a.extend(crate::recorder::rate_args(k, !d.vbr));
-        a.extend(s(&["-force_key_frames", "expr:gte(t,n_forced*2)"]));
-    } else {
-        a.extend(s(&["-c:v", "copy"]));
-    }
-    if d.srt() && !encode {
-        a.extend(s(&["-c:a", "copy", "-f", "mpegts"]));
-    } else {
-        let ak = if d.audio_kbps > 0 { d.audio_kbps } else { 160 };
-        a.extend(s(&[
-            "-c:a",
-            "aac",
-            "-b:a",
-            &format!("{ak}k"),
-            "-ar",
-            "48000",
-            "-ac",
-            "2",
-        ]));
-        // SRT encoded again in CBR: the MPEG-TS padded to its rate too.
-        if d.srt() {
-            a.extend(crate::recorder::muxrate_args(
-                if d.video_kbps > 0 { d.video_kbps } else { 6000 },
-                ak,
-                !d.vbr,
-            ));
-        }
-        a.extend(s(&["-f", if d.srt() { "mpegts" } else { "flv" }]));
-    }
-    // A server that stops taking what is sent (10 s): FFmpeg ends and the link is made again,
-    // instead of waiting forever while the destination receives nothing.
-    if !d.srt() {
-        a.extend(s(&["-rw_timeout", "10000000"]));
-    }
-    a.push(target(d));
-    a
+/// The Core's output of a live to a destination (its id: `<app>-live-<destination>`).
+fn live_output(dest: &str) -> String {
+    format!("live-{dest}").to_ascii_lowercase()
 }
 
-fn free_port() -> Option<u16> {
-    crate::util::free_port(false)
+/// What the Core is asked to send: the programme's flow to this destination, encoded as it says.
+fn core_output(d: &Destination, source: &str, label: &str, fps: Option<f64>) -> Value {
+    let encode = d.encode == "h264";
+    // The picture's height (and the programme's rate) when encoded again; else the programme's own.
+    let format = match (encode, d.height, fps) {
+        (true, h @ (480 | 576 | 720 | 1080 | 2160), Some(f)) if f > 0.0 => {
+            let r = (f * 100.0).round() / 100.0;
+            if r.fract() == 0.0 {
+                format!("{h}p{r:.0}")
+            } else {
+                format!("{h}p{r}")
+            }
+        }
+        _ => String::new(),
+    };
+    let mut opts = json!({});
+    if d.srt() {
+        opts = json!({ "srtMode": "caller", "srtLatencyMs": d.latency.max(20), "srtPassphrase": d.passphrase });
+    }
+    json!({
+        "app": crate::core::app_id(),
+        "name": label,
+        "source": crate::engine::program_flow(source),
+        "url": d.url,
+        "key": if d.srt() { String::new() } else { d.key.clone() },
+        "format": format,
+        "videoKbps": if d.video_kbps > 0 { d.video_kbps } else { 6000 },
+        "audioKbps": if d.audio_kbps > 0 { d.audio_kbps } else { 160 },
+        "opts": opts,
+        "enabled": true,
+    })
+}
+
+/// The state the Core gives of one of LiveCut's outputs (None: it has none by that id).
+fn core_status(id: &str) -> Result<Option<Value>, String> {
+    let app = crate::core::app_id();
+    let full = format!("{app}-{id}");
+    let list = crate::core::core().get(&format!(
+        "/api/streams/app/outputs?app={}",
+        crate::core::encode(&app)
+    ))?;
+    let all = list.get("outputs").cloned().unwrap_or(list);
+    Ok(all.as_array().and_then(|a| {
+        a.iter()
+            .find(|o| o["id"].as_str() == Some(full.as_str()))
+            .cloned()
+    }))
+}
+
+/// Removes one of LiveCut's outputs from the Core.
+fn core_remove(id: &str) {
+    let app = crate::core::app_id();
+    if let Err(e) = crate::core::core().delete(&format!(
+        "/api/streams/app/outputs/{}?app={}",
+        crate::core::encode(id),
+        crate::core::encode(&app)
+    )) {
+        tracing::debug!("{e}");
+    }
 }
 
 /// A live under way, as written in `lives.json` (started again after a restart).
@@ -835,9 +824,8 @@ impl Streams {
 
     async fn run(&self, s: Arc<Session>, d: Destination) {
         let mut stop = s.stop.subscribe();
-        let mut failures = 0u32;
         // Live at least once (or before the restart): a link lost on the way is made again.
-        let mut ever_live = s.resumed;
+        let ever_live = s.resumed;
         // After a restart the sources start too: their first seconds, before the programme's.
         if s.resumed {
             let since = std::time::Instant::now();
@@ -854,7 +842,6 @@ impl Streams {
                 }
             }
         }
-        let ffmpeg = self.recorders.ffmpeg.clone();
         // The programme, made while this live reads it.
         let mut runner = self.programs.acquire(&s.source);
         loop {
@@ -881,14 +868,28 @@ impl Streams {
             if runner.ended() {
                 continue;
             }
-            // The programme is H.264, a key frame every 2 s: read 3 s to be sure to find one (its
-            // size, without which nothing can be sent).
-            let Some(port) = free_port() else {
+            // The Core sends the programme (its MXL flow) to the destination: declared, then followed.
+            let (label, fps) = {
+                let st = rec.status.lock().unwrap();
+                let fps = st
+                    .media
+                    .as_ref()
+                    .map(|m| m.fps_num as f64 / m.fps_den.max(1) as f64);
+                (format!("{} → {}", rec.config().name, d.name), fps)
+            };
+            let out = live_output(&s.dest);
+            let body = core_output(&d, &s.source, &label, fps);
+            let path = format!("/api/streams/app/outputs/{}", crate::core::encode(&out));
+            let declared =
+                tokio::task::spawn_blocking(move || crate::core::core().post(&path, &body))
+                    .await
+                    .unwrap_or_else(|e| Err(e.to_string()));
+            if let Err(e) = declared {
                 if !self
                     .wait_again(
                         &s,
                         &d,
-                        "no free local port for the stream: trying again".into(),
+                        format!("the core does not take the stream: {}", hide(&e, &d)),
                         &mut stop,
                     )
                     .await
@@ -896,235 +897,151 @@ impl Streams {
                     break;
                 }
                 continue;
-            };
-            let mut args: Vec<String> = [
-                "-hide_banner",
-                "-nostdin",
-                "-nostats",
-                "-loglevel",
-                "warning",
-                "-progress",
-                "pipe:1",
-                "-stats_period",
-                "1",
-                "-thread_queue_size",
-                "4096",
-                "-analyzeduration",
-                "3000000",
-                "-probesize",
-                "10000000",
-                "-f",
-                "mpegts",
-                "-i",
-            ]
-            .map(String::from)
-            .to_vec();
-            args.push(format!("udp://127.0.0.1:{port}?fifo_size=250000&overrun_nonfatal=1&buffer_size=16777216&timeout=5000000"));
-            args.extend(output_args(&d));
-            let mut cmd = Command::new(&ffmpeg);
-            cmd.args(&args)
-                .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .kill_on_drop(true);
-            let spawned = cmd.spawn();
-            if let Ok(c) = &spawned {
-                crate::procs::tag(
-                    c.id(),
-                    format!("streamer:{}", s.source),
-                    if output_args(&d).iter().any(|a| a == "copy") {
-                        "Live (copy)"
-                    } else {
-                        "Live (encoded again)"
-                    },
-                );
             }
-            let mut child = match spawned {
-                Ok(c) => c,
-                Err(e) => {
-                    if !self
-                        .wait_again(&s, &d, format!("cannot start {ffmpeg}: {e}"), &mut stop)
-                        .await
-                    {
-                        break;
-                    }
-                    continue;
-                }
-            };
             self.set(&s, |st| {
                 st.state = "connecting";
                 if st.message == "waiting for the source" {
                     st.message.clear();
                 }
             });
-            let key = rand_key();
-            runner.taps.lock().unwrap().push((key, port));
-            // Its progress (bytes sent each second) and its last words.
-            let last: Arc<Mutex<VecDeque<String>>> = Default::default();
-            if let Some(err) = child.stderr.take() {
-                let last = last.clone();
-                tokio::spawn(async move {
-                    let mut lines = tokio::io::BufReader::new(err).lines();
-                    while let Ok(Some(l)) = lines.next_line().await {
-                        // The decoder's complaints about the source (a damaged picture) say nothing
-                        // of the link, and came so many that its own error was pushed out.
-                        if decoder_noise(&l) {
-                            continue;
-                        }
-                        let mut q = last.lock().unwrap();
-                        q.push_back(l);
-                        if q.len() > 40 {
-                            q.pop_front();
-                        }
-                    }
-                });
-            }
-            let progress = child
-                .stdout
-                .take()
-                .map(|o| tokio::io::BufReader::new(o).lines());
-            let started = std::time::Instant::now();
-            let epoch = runner.epoch();
-            let ended = self
-                .follow(&s, &mut child, progress, &mut stop, &runner)
+            let stopped = self
+                .follow(&s, &d, &out, &mut stop, &runner, ever_live)
                 .await;
-            ever_live |= s.stats.lock().unwrap().live_since.is_some();
-            runner.taps.lock().unwrap().retain(|t| t.0 != key);
-            if ended {
-                crate::recorder::run::stop_within(&mut child, Duration::from_secs(1)).await;
+            let o = out.clone();
+            let _ = tokio::task::spawn_blocking(move || core_remove(&o)).await;
+            if stopped {
                 break;
             }
-            // The link fell: why, and again a little later.
-            let lines: Vec<String> = last.lock().unwrap().iter().cloned().collect();
-            let text = lines.join("\n");
-            // Its local port taken meanwhile by another: again at once, nothing to say.
-            if text.contains("bind failed") && started.elapsed() < Duration::from_secs(10) {
-                tokio::time::sleep(Duration::from_millis(200)).await;
-                continue;
+            // Given up (the destination's server cut it too long): said, kept with the failed.
+            if !*stop.borrow() {
+                self.give_up(
+                    &s,
+                    &d,
+                    "the destination's server cut the link for 2 minutes: the live was stopped"
+                        .into(),
+                );
             }
-            let why = if lines.iter().all(|l| l.trim().is_empty()) {
-                "the link fell: connecting again".to_string()
-            } else if ever_live && stopped_taking(&text) {
-                "the server stopped taking the stream: connecting again".to_string()
-            } else {
-                explain(&text, &hide(&crate::recorder::run::best_line(&lines), &d))
-            };
-            // Never live: it did not start (its key, its address…): said, and tried again, as long
-            // as a person does not stop it.
-            if !ever_live {
-                tracing::debug!("streaming to {}: FFmpeg said:\n{}", d.name, hide(&text, &d));
-            }
-            // Live, and the destination's server cut the link (not the programme made again on
-            // this side): `DOWN_LIMIT` without it taking the stream again, the live is stopped.
-            if ever_live && runner.epoch() == epoch {
-                let now = now_ms();
-                let since = self.set(&s, |st| *st.down_since.get_or_insert(now));
-                if now - since >= DOWN_LIMIT {
-                    self.give_up(
-                        &s,
-                        &d,
-                        "the destination's server cut the link for 2 minutes: the live was stopped"
-                            .into(),
-                    );
-                    break;
-                }
-            }
-            if started.elapsed() > Duration::from_secs(60) {
-                failures = 0;
-            }
-            failures += 1;
-            tracing::warn!("streaming to {}: {why}", d.name);
-            self.set(&s, |st| {
-                st.state = "retrying";
-                st.message = why.clone();
-                st.live_since = None;
-                st.kbps = 0.0;
-            });
-            // Again soon: while the link is down the destination receives nothing (its player
-            // plays its last seconds over and over). 2 s, then 5 s at most.
-            let wait = Duration::from_secs(if failures <= 1 { 2 } else { 5 });
-            tokio::select! {
-                _ = tokio::time::sleep(wait) => {}
-                _ = stop.changed() => {}
-            }
+            break;
         }
         self.programs.release(&s.source, &runner);
     }
 
-    /// Reads FFmpeg's progress until it ends (false) or the live is stopped (true).
+    /// Follows the Core's output until the live is stopped (true) or given up (false: its
+    /// destination's server cut the link `DOWN_LIMIT` after it was live). The Core makes the link
+    /// again by itself; what it says is shown.
     async fn follow(
         &self,
         s: &Arc<Session>,
-        child: &mut tokio::process::Child,
-        mut progress: Option<tokio::io::Lines<tokio::io::BufReader<tokio::process::ChildStdout>>>,
+        d: &Destination,
+        out: &str,
         stop: &mut watch::Receiver<bool>,
         runner: &crate::program::Runner,
+        mut ever_live: bool,
     ) -> bool {
-        let mut size = 0u64;
-        let mut last = (0u64, std::time::Instant::now());
-        // The programme's encoder started again (it stopped): its timestamps begin again, the
-        // link is made again with them (a platform takes a new stream, not times going back).
-        let epoch = runner.epoch();
-        let mut look = tokio::time::interval(Duration::from_millis(500));
+        let mut look = tokio::time::interval(Duration::from_secs(1));
+        let mut missing = 0u32;
         loop {
             tokio::select! {
                 _ = stop.changed() => return true,
-                _ = child.wait() => return false,
-                _ = look.tick() => {
-                    if runner.epoch() != epoch {
-                        let _ = child.kill().await;
+                _ = look.tick() => {}
+            }
+            if *stop.borrow() {
+                return true;
+            }
+            let o = out.to_string();
+            let status = tokio::task::spawn_blocking(move || core_status(&o))
+                .await
+                .unwrap_or_else(|e| Err(e.to_string()));
+            let now = now_ms();
+            let (state, kbps, error) = match &status {
+                Ok(Some(v)) => {
+                    let st = &v["status"];
+                    // The destination's own state when the Core gives it, else the output's.
+                    let dest = st["destinations"]
+                        .as_array()
+                        .and_then(|a| a.first())
+                        .cloned()
+                        .unwrap_or(Value::Null);
+                    let state = dest["state"]
+                        .as_str()
+                        .or(st["state"].as_str())
+                        .unwrap_or("starting")
+                        .to_string();
+                    let kbps = dest["kbps"].as_f64().or(st["kbps"].as_f64()).unwrap_or(0.0);
+                    let error = dest["error"]
+                        .as_str()
+                        .or(st["error"].as_str())
+                        .map(|e| hide(e, d))
+                        .unwrap_or_default();
+                    missing = 0;
+                    (state, kbps, error)
+                }
+                Ok(None) => {
+                    // Gone from the Core (an admin removed it): declared again by the caller.
+                    missing += 1;
+                    if missing >= 3 {
                         return false;
                     }
-                    // Its server has not taken it again in time: no more trying.
-                    if s.stats.lock().unwrap().down_since.is_some_and(|t| now_ms() - t >= DOWN_LIMIT) {
-                        let _ = child.kill().await;
-                        return false;
+                    ("starting".to_string(), 0.0, String::new())
+                }
+                Err(e) => (
+                    "error".to_string(),
+                    0.0,
+                    format!("the core does not answer: {e}"),
+                ),
+            };
+            let running = state == "running" && kbps > 0.0;
+            let first = self.set(s, |st| {
+                let first = running && st.live_since.is_none();
+                if running {
+                    if first {
+                        st.live_since = Some(now);
+                    }
+                    st.state = "live";
+                    // Taken again for a while (not a link that falls again at once).
+                    if st.live_since.is_some_and(|t| now - t >= 5_000) {
+                        st.down_since = None;
+                    }
+                    // Live, but without the source's picture: why, on its card.
+                    st.message = if runner.pictured() {
+                        String::new()
+                    } else {
+                        let why = runner.why();
+                        if why.is_empty() {
+                            "no picture of the source in the programme".into()
+                        } else {
+                            format!("no picture of the source in the programme: {why}")
+                        }
+                    };
+                    st.bytes += (kbps * 1000.0 / 8.0) as u64;
+                } else {
+                    st.state = if st.live_since.is_some() || ever_live || !error.is_empty() {
+                        "retrying"
+                    } else {
+                        "connecting"
+                    };
+                    st.live_since = None;
+                    if !error.is_empty() {
+                        st.message = explain(&error, &error);
                     }
                 }
-                line = async { match progress.as_mut() { Some(p) => p.next_line().await, None => std::future::pending().await } } => {
-                    let Ok(Some(line)) = line else { progress = None; continue };
-                    if let Some(v) = line.strip_prefix("total_size=") {
-                        size = v.trim().parse().unwrap_or(size);
-                    }
-                    if line.starts_with("progress=") {
-                        let now = std::time::Instant::now();
-                        let secs = now.duration_since(last.1).as_secs_f64();
-                        if secs >= 0.5 {
-                            // The first bytes (what was waiting when the link opened) are not a bitrate.
-                            let kbps = if last.0 == 0 { 0.0 } else { (size.saturating_sub(last.0)) as f64 * 8.0 / 1000.0 / secs };
-                            last = (size, now);
-                            let first = self.set(s, |st| {
-                                let first = st.live_since.is_none() && size > 0;
-                                if first {
-                                    st.live_since = Some(now_ms());
-                                }
-                                if size > 0 {
-                                    st.state = "live";
-                                    // Taken again for a while (not a link that falls again at once).
-                                    if st.live_since.is_some_and(|t| now_ms() - t >= 5_000) {
-                                        st.down_since = None;
-                                    }
-                                    // Live, but without the source's picture: why, on its card.
-                                    st.message = if runner.pictured() {
-                                        String::new()
-                                    } else {
-                                        let why = runner.why();
-                                        if why.is_empty() { "no picture of the source in the programme".into() } else { format!("no picture of the source in the programme: {why}") }
-                                    };
-                                }
-                                st.bytes = size;
-                                st.kbps = kbps;
-                                st.history.push_back(kbps as f32);
-                                while st.history.len() > 600 {
-                                    st.history.pop_front();
-                                }
-                                first
-                            });
-                            if first {
-                                self.changed();
-                            }
-                        }
-                    }
+                st.kbps = kbps;
+                st.history.push_back(kbps as f32);
+                while st.history.len() > 600 {
+                    st.history.pop_front();
+                }
+                first
+            });
+            if first {
+                ever_live = true;
+                self.changed();
+            }
+            // Live once, and the destination's server cut the link: `DOWN_LIMIT` without it taking
+            // the stream again, the live is stopped.
+            if ever_live && !running && state == "error" {
+                let since = self.set(s, |st| *st.down_since.get_or_insert(now));
+                if now - since >= DOWN_LIMIT {
+                    return false;
                 }
             }
         }
@@ -1134,8 +1051,8 @@ impl Streams {
         f(&mut s.stats.lock().unwrap())
     }
 
-    /// Tries a destination: two seconds of black and silence sent with its key (SRT: the link and
-    /// its passphrase). Ok with how long it took, else why.
+    /// Tries a destination: black and silence sent by the Core with its key (SRT: the link and
+    /// its passphrase) until it takes them (15 s at most). Ok with how long it took, else why.
     pub async fn test(&self, dest_id: &str, o: &Overrides) -> Result<Value, String> {
         let dest = self.get(dest_id).ok_or("no such destination")?;
         let mut o = o.clone();
@@ -1143,66 +1060,64 @@ impl Streams {
             o.key = "test".into(); // no key yet: the server is tried (it refuses the key)
         }
         let d = effective(&dest, &o)?;
-        let s = crate::util::strs;
-        let mut args = s(&[
-            "-hide_banner",
-            "-nostdin",
-            "-nostats",
-            "-loglevel",
-            "error",
-            "-re",
-            "-f",
-            "lavfi",
-            "-i",
-            "color=c=black:s=640x360:r=25",
-            "-f",
-            "lavfi",
-            "-i",
-            "anullsrc=r=48000:cl=stereo",
-            "-t",
-            "2",
-        ]);
-        args.extend(s(&[
-            "-c:v",
-            "libx264",
-            "-preset",
-            "ultrafast",
-            "-pix_fmt",
-            "yuv420p",
-            "-g",
-            "25",
-            "-c:a",
-            "aac",
-            "-b:a",
-            "64k",
-            "-f",
-            if d.srt() { "mpegts" } else { "flv" },
-        ]));
-        args.push(target(&d));
+        let out = format!("test-{dest_id}").to_ascii_lowercase();
+        // Its own flow, which nobody writes: the Core sends black and silence.
+        let mut body = core_output(
+            &d,
+            &format!("test-{dest_id}"),
+            &format!("Test → {}", d.name),
+            None,
+        );
+        body["format"] = json!("720p25");
+        body["videoKbps"] = json!(1000);
+        let path = format!("/api/streams/app/outputs/{}", crate::core::encode(&out));
         let started = std::time::Instant::now();
-        let mut cmd = Command::new(&self.recorders.ffmpeg);
-        cmd.args(&args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
-        let out = tokio::time::timeout(Duration::from_secs(20), cmd.output())
-            .await
-            .map_err(|_| "no answer from the server (address or firewall)".to_string())?
-            .map_err(|e| e.to_string())?;
-        let ms = started.elapsed().as_millis() as u64;
-        if out.status.success() {
-            let tried_key = !(dest.key_live && o.key == "test");
-            return Ok(
-                json!({"ok": true, "ms": ms.saturating_sub(2000), "keyChecked": tried_key || dest.srt()}),
-            );
+        let r = tokio::task::spawn_blocking(move || -> Result<u64, String> {
+            crate::core::core().post(&path, &body)?;
+            let begun = std::time::Instant::now();
+            let mut last_error = String::new();
+            let result = loop {
+                std::thread::sleep(Duration::from_millis(500));
+                if let Ok(Some(v)) = core_status(&out) {
+                    let st = &v["status"];
+                    let dest = st["destinations"]
+                        .as_array()
+                        .and_then(|a| a.first())
+                        .cloned()
+                        .unwrap_or(Value::Null);
+                    let state = dest["state"]
+                        .as_str()
+                        .or(st["state"].as_str())
+                        .unwrap_or("");
+                    let kbps = dest["kbps"].as_f64().or(st["kbps"].as_f64()).unwrap_or(0.0);
+                    if state == "running" && kbps > 0.0 {
+                        break Ok(begun.elapsed().as_millis() as u64);
+                    }
+                    if let Some(e) = dest["error"].as_str().or(st["error"].as_str()) {
+                        last_error = e.to_string();
+                    }
+                }
+                if begun.elapsed() > Duration::from_secs(15) {
+                    break Err(if last_error.is_empty() {
+                        "no answer from the server (address or firewall)".to_string()
+                    } else {
+                        last_error
+                    });
+                }
+            };
+            core_remove(&out);
+            result
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+        let _ = started;
+        match r {
+            Ok(ms) => {
+                let tried_key = !(dest.key_live && o.key == "test");
+                Ok(json!({"ok": true, "ms": ms, "keyChecked": tried_key || dest.srt()}))
+            }
+            Err(e) => Err(explain(&e, &hide(&e, &d))),
         }
-        let text = String::from_utf8_lossy(&out.stderr).to_string();
-        let lines: Vec<String> = text.lines().map(str::to_string).collect();
-        Err(explain(
-            &text,
-            &hide(&crate::recorder::run::best_line(&lines), &d),
-        ))
     }
 }
 
@@ -1218,45 +1133,6 @@ fn hide(msg: &str, d: &Destination) -> String {
     }
     let target = target(d);
     m.replace(&target, &d.host()).chars().take(200).collect()
-}
-
-/// The usual reasons, said plainly (from all FFmpeg said; `why`: its most telling line).
-/// A line of the decoder about the source's pictures or sound (a damaged packet), not about the link.
-fn decoder_noise(line: &str) -> bool {
-    let l = line.trim_start();
-    [
-        "[h264 @",
-        "[hevc @",
-        "[mpeg2video @",
-        "[aac @",
-        "[mp2 @",
-        "[ac3 @",
-        "[eac3 @",
-        "[aac_latm @",
-    ]
-    .iter()
-    .any(|p| l.contains(p))
-        || [
-            "Consider increasing the value for the 'analyzeduration'",
-            "Increasing reorder buffer",
-            "corrupt input packet",
-            "Packet corrupt",
-            "PES packet size mismatch",
-            "Non-monotonic DTS",
-            "changing to",
-            "Last message repeated",
-        ]
-        .iter()
-        .any(|k| l.contains(k))
-}
-
-/// A live that was going: a write that timed out (no "connection … failed": the link was made)
-/// is the server no longer taking the stream, not an address or a firewall.
-fn stopped_taking(all: &str) -> bool {
-    let w = all.to_ascii_lowercase();
-    (w.contains("timed out") || w.contains("timeout"))
-        && !(w.contains("connection to") && w.contains("failed"))
-        && !w.contains("connection refused")
 }
 
 fn explain(all: &str, why: &str) -> String {
@@ -1550,7 +1426,7 @@ mod tests {
         assert_eq!(d.host(), "a.example.com");
         let mut s = dest("srt", "srt://regie.example.net:9000");
         s.passphrase = "secret pass&1".into();
-        assert_eq!(target(&s), "srt://regie.example.net:9000?mode=caller&latency=500000&pkt_size=1316&passphrase=secret%20pass%261");
+        assert_eq!(target(&s), "srt://regie.example.net:9000");
         assert!(dest("rtmp", "srt://x").validate().is_err());
     }
 
@@ -1618,13 +1494,34 @@ mod tests {
     #[test]
     fn encodings() {
         let mut d = dest("rtmp", "rtmp://live.example.com/app");
-        let a = output_args(&d);
-        assert!(a.windows(2).any(|w| w == ["-c:v", "copy"]) && a.contains(&"flv".to_string()));
+        d.key = "k".into();
+        let o = core_output(&d, "rec1", "Plateau → YouTube", Some(25.0));
+        assert_eq!(o["source"], crate::engine::program_flow("rec1"));
+        assert_eq!(
+            (o["url"].as_str(), o["key"].as_str(), o["format"].as_str()),
+            (Some("rtmp://live.example.com/app"), Some("k"), Some(""))
+        );
         d.encode = "h264".into();
-        assert!(output_args(&d).contains(&"libx264".to_string()));
-        // SRT as it is: the sound copied too, in MPEG-TS.
-        let a = output_args(&dest("srt", "srt://h:1"));
-        assert!(a.windows(2).any(|w| w == ["-c:a", "copy"]) && a.contains(&"mpegts".to_string()));
+        d.height = 720;
+        d.video_kbps = 4000;
+        let o = core_output(&d, "rec1", "x", Some(30000.0 / 1001.0));
+        assert_eq!(
+            (o["format"].as_str(), o["videoKbps"].as_u64()),
+            (Some("720p29.97"), Some(4000))
+        );
+        // SRT: its latency and passphrase as the Core's options, no key.
+        let mut s = dest("srt", "srt://h:1");
+        s.passphrase = "secret pass&1".into();
+        let o = core_output(&s, "rec1", "x", None);
+        assert_eq!(
+            (
+                o["opts"]["srtMode"].as_str(),
+                o["opts"]["srtPassphrase"].as_str(),
+                o["key"].as_str()
+            ),
+            (Some("caller"), Some("secret pass&1"), Some(""))
+        );
+        assert_eq!(live_output("AB12"), "live-ab12");
     }
 
     #[test]
@@ -1649,17 +1546,6 @@ mod tests {
         assert_eq!(
             explain("av_interleaved_write_frame(): Broken pipe", ""),
             "the server closed the link: connecting again"
-        );
-        assert!(stopped_taking(
-            "[rtmp @ 0x1] Error writing frame: Connection timed out"
-        ));
-        assert!(!stopped_taking(
-            "[tcp @ 0x1] Connection to tcp://127.0.0.1:1935 failed: Connection timed out"
-        ));
-        assert!(
-            decoder_noise("[h264 @ 0x55] mmco: unref short failure")
-                && decoder_noise("[mpegts @ 0x1] Packet corrupt (stream = 0, dts = 1).")
-                && !decoder_noise("[rtmp @ 0x1] Server error: x")
         );
         assert_eq!(explain("x", "[flv @ 0x2] Something odd"), "Something odd");
     }

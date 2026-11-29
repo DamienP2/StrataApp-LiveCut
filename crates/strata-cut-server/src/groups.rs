@@ -318,7 +318,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(
             path(&dir),
-            r#"[{"id":"g-op","name":"Op","rights":["extract.cut","stream.view"],"sources":{"all":false,"ids":["a"]}},{"id":"g-st","rights":["stream.run"]}]"#,
+            r#"[{"id":"g-op","name":"Op","rights":["extract.cut","extract.send","stream.view"],"sources":{"all":false,"ids":["a"]}},{"id":"g-st","rights":["stream.run"]}]"#,
         )
         .unwrap();
         load(&dir);

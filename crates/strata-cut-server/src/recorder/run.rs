@@ -2160,7 +2160,7 @@ mod tests {
     #[test]
     fn core_reasons() {
         let lines: Vec<String> = [
-            "[udp @ 0x1] bind failed",
+            "[in#0 @ 0x1] Error opening input: Input/output error",
             "Error opening input file udp://x.",
             "Error opening input files: Input/output error",
         ]
