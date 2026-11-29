@@ -20,6 +20,8 @@ export function parseRoute(path: string): Route {
       return { page: 'clips' };
     case 'schedule':
       return { page: 'schedule' };
+    // Former address (Système): the settings.
+    case 'settings':
     case 'system':
       return { page: 'system', section: p[1] };
     case 'help':

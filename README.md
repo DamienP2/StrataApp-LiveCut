@@ -9,9 +9,10 @@ gère pour toutes les applis en a été retiré.
 
 ## Ce que fait LiveCut
 
-- **Sources** : les sources du cockpit Strata (entrées SDI, flux ST 2110, sources NDI, flux réseau
-  SRT, RTMP, UDP, RTP, HLS… reçus par le Core), les directs YouTube, des pages web filmées par un
-  navigateur du serveur, une mire générée (barres, mouvement, synchro image/son, logo).
+- **Sources** : celles du cockpit Strata (entrées SDI, flux ST 2110, sources NDI, flux réseau SRT,
+  RTMP, UDP, RTP, HLS, directs YouTube… reçus par le Core). Elles arrivent d'elles-mêmes dans
+  LiveCut et prennent le nom qu'elles ont dans le cockpit ; une source nouvelle n'enregistre pas tant
+  qu'on n'a pas fait REC ou programmé un créneau.
 - **Enregistrement** : un flux réseau que le Core redonne tel qu'il l'a reçu (son relais, MPEG-TS)
   est enregistré tel quel, sans réencodage (segments de 6 s) ; les autres sources du Core sont lues
   en MXL (images v210, son 48 kHz) et encodées en H.264 / AAC au débit choisi, chaque image avec
@@ -23,17 +24,27 @@ gère pour toutes les applis en a été retiré.
   vers des destinations (RTMP, RTMPS, SRT) ; le programme est écrit en MXL et chaque direct est une
   sortie réseau du Core, qui l'encode et l'envoie. La diffusion ne touche jamais l'enregistrement.
 
+## Réglages
+
+Ce qui est propre à LiveCut (onglet *Réglages*, administrateurs) : par source, la boucle et le débit
+d'enregistrement ; le stockage ; les serveurs de fichiers où partent les extraits ; ce que chaque
+groupe du Core peut faire (groupes, droits) ; le délai du direct affiché et la garde des ressources.
+
 ## Ce que fait le Core (et plus LiveCut)
+
+- **Les sources** : on les ajoute dans le cockpit (Sources), y compris les directs YouTube (Flux
+  réseau › YouTube : cookies d'un compte, client, proxy).
 
 - **Les comptes, les groupes, la connexion, l'annuaire (SSO)** : LiveCut reçoit la personne
   connectée par les en-têtes `X-Strata-*` du Core. Un administrateur des serveurs est
   administrateur de LiveCut ; les autres ont ce que leurs groupes du Core reçoivent dans LiveCut
-  (*Système › Accès › Groupes* : droits, sources, serveurs de fichiers, destinations).
+  (*Réglages › Accès* : droits, sources, serveurs de fichiers, destinations).
 - **Le matériel et la réception** : cartes DeckLink, NDI, ST 2110, flux réseau entrants.
 - **L'envoi des directs** : les sorties réseau du Core.
 - **La santé** : le journal (ce que LiveCut écrit sur sa sortie), les alertes (LiveCut déclare les
   siennes au Core : source perdue, image noire ou figée, silence, direct coupé, disque plein),
   les ressources du serveur.
+- **La maintenance** : le service, son redémarrage.
 - **Les mises à jour, le service, l'heure** (PTP / NTP), le nom du serveur et son fuseau.
 
 ## L'appli dans le Core

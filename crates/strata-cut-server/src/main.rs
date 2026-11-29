@@ -295,6 +295,19 @@ pub async fn serve(args: RunArgs, stop_rx: watch::Receiver<bool>) -> anyhow::Res
     // The lives under way before the restart start again.
     streams.resume();
     alerts::start(data_dir.clone(), recorders.clone(), streams.clone());
+    {
+        // The sources of the Core, taken as they come and go.
+        let recs = recorders.clone();
+        tokio::spawn(async move {
+            let own = format!("{}-prog-", core::app_id());
+            loop {
+                if let Ok(Ok(list)) = tokio::task::spawn_blocking(|| core::core().sources()).await {
+                    recs.sync_core(&list, &own);
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+            }
+        });
+    }
     loop {
         let mut config = config::ServerConfig::load(&data_dir);
         // The server's time zone: the Core's.

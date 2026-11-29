@@ -1325,6 +1325,54 @@ impl Manager {
         Ok(())
     }
 
+    /// The sources of the Core are the sources of LiveCut: each new one becomes a source here
+    /// (not recorded until someone presses REC or programs it), a renamed one takes its new name.
+    /// One no longer in the Core stays, with its recordings, until an admin removes it.
+    /// `own`: the flows this app writes itself (its programmes), not taken.
+    pub fn sync_core(self: &Arc<Self>, list: &crate::core::SourceList, own: &str) {
+        let mut added = false;
+        let mut renamed = false;
+        for src in list.sources.iter().filter(|s| s.video.is_some() && !s.key.contains(own)) {
+            let label = src.label.trim();
+            match self.recs().into_iter().find(|r| {
+                let c = r.config();
+                c.protocol == Protocol::Core && c.url == src.key
+            }) {
+                Some(r) => {
+                    // The name only: the recording goes on (no restart).
+                    r.cfg.send_if_modified(|c| {
+                        if !label.is_empty() && c.name != label {
+                            c.name = label.to_string();
+                            renamed = true;
+                        }
+                        false
+                    });
+                }
+                None => {
+                    let Ok(mut c) = serde_json::from_value::<RecorderConfig>(json!({
+                        "name": if label.is_empty() { src.key.as_str() } else { label },
+                        "protocol": "core",
+                        "url": src.key,
+                        "enabled": false,
+                    })) else {
+                        continue;
+                    };
+                    c.id = crate::api::new_id();
+                    c.normalize();
+                    tracing::info!("{}: a new source of the Core ({})", c.name, src.key);
+                    self.add(c);
+                    added = true;
+                }
+            }
+        }
+        if added || renamed {
+            if let Err(e) = self.save() {
+                tracing::warn!("recorders.json: {e}");
+            }
+            self.list_changed();
+        }
+    }
+
     pub fn create(self: &Arc<Self>, mut c: RecorderConfig) -> Result<Value, String> {
         c.id = crate::api::new_id();
         c.normalize();

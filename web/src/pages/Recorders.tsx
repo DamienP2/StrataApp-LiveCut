@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useMemo, useState } from 'react';
 import { useDisplayPref } from '../displayPrefs';
 import { useShallow } from 'zustand/react/shallow';
-import { CalendarClock, ChevronDown, Copy, Eraser, GripVertical, ImagePlus, MoreHorizontal, Pencil, Plus, RadioTower, Search, Square, Trash2, TriangleAlert, Tv, WifiOff, X } from 'lucide-react';
+import { CalendarClock, ChevronDown, Eraser, GripVertical, ImagePlus, MoreHorizontal, Pencil, Plus, RadioTower, Search, Square, Trash2, TriangleAlert, Tv, WifiOff, X } from 'lucide-react';
 import { api, can, serverNow, useApp } from '../store';
 import { RecLogo } from '../ui/RecLogo';
 import { ContentFlags } from '../ui/ContentFlags';
@@ -101,11 +101,6 @@ function useTick(ms: number) {
 
 /** The page's groups: the kinds of sources. */
 const GROUPS = SOURCE_KINDS;
-
-/** A new source of this kind, with its kind's defaults. */
-function presetFor(p: Protocol, name: string): Partial<Recorder> {
-  return { ...switchTo(blank, p), name };
-}
 
 export function Recorders() {
   const { recorders, status, user } = useApp(useShallow((s) => ({ recorders: s.recorders, status: s.status, user: s.auth?.user })));
@@ -231,11 +226,6 @@ export function Recorders() {
               <Eraser size={14} /> {t('Empty the loops')} <ChevronDown size={12} />
             </button>
           )}
-          {admin && (
-            <button className="btn primary" onClick={() => setEdit({ rec: null })}>
-              <Plus size={14} /> {t('New recorder')}
-            </button>
-          )}
         </div>
         {recorders.length > 0 && (
           <div className="media-toolbar">
@@ -278,17 +268,17 @@ export function Recorders() {
             <p>{t('No match')}</p>
           </div>
         )}
-        {shown.length === 0 && !admin && !q && chip === 'all' && (
+        {shown.length === 0 && !q && chip === 'all' && (
           <div className="empty big">
             <RadioTower size={22} />
             <p>{t('No recorder')}</p>
+            <p className="muted">{t('The sources of the Strata cockpit come here by themselves (SDI, ST 2110, NDI, network streams, YouTube…).')}</p>
           </div>
         )}
         {/* By kind of source: each group with its count and its own « + ». */}
         {order.map((g) => {
           const mine = shown.filter((r) => g.protocols.includes(r.protocol));
-          const adds = admin && !q && chip === 'all' && kind === 'all';
-          if (!mine.length && !(adds && recorders.length === 0)) return null;
+          if (!mine.length) return null;
           const dropHere = drag?.group && over?.id === `g:${g.key}`;
           return (
             <section
@@ -325,11 +315,6 @@ export function Recorders() {
                 <h2>{t(g.label)}</h2>
                 <span className="src-group-n">{mine.length}</span>
                 <span className="src-group-line" />
-                {adds && (
-                  <button type="button" className="btn small ghost" onClick={() => setEdit({ rec: null, preset: presetFor(g.protocols[0], g.key === 'page' ? `Web ${recorders.filter((r) => r.protocol === 'page').length + 1}` : '') })}>
-                    <Plus size={13} /> {t('Add')}
-                  </button>
-                )}
               </header>
               <div className="src-grid">
                 {mine.map((r) => (
@@ -360,7 +345,7 @@ export function Recorders() {
                       endDrag();
                     }}
                   >
-                    <RecorderCard rec={r} st={status[r.id]} admin={admin} streams={streams.filter((x) => x.source === r.id)} onEdit={() => setEdit({ rec: r })} onDuplicate={() => setEdit({ rec: null, from: r })} />
+                    <RecorderCard rec={r} st={status[r.id]} admin={admin} streams={streams.filter((x) => x.source === r.id)} onEdit={() => setEdit({ rec: r })} />
                   </div>
                 ))}
               </div>
@@ -376,7 +361,10 @@ export function Recorders() {
 const STATE_LABEL: Record<string, string> = { recording: 'Recording', nosignal: 'No signal', starting: 'Connecting…', off: 'Stopped', error: 'Error', waiting: 'Programmed' };
 const STATE_TONE: Record<string, string> = { recording: 'ok', nosignal: 'warn', starting: 'warn', off: '', error: 'bad', waiting: 'plan' };
 
-function RecorderCard({ rec, st, admin, streams, onEdit, onDuplicate }: { rec: Recorder; st?: RecorderStatus; admin: boolean; streams: StreamInfo[]; onEdit: () => void; onDuplicate: () => void }) {
+function RecorderCard({ rec, st, admin, streams, onEdit }: { rec: Recorder; st?: RecorderStatus; admin: boolean; streams: StreamInfo[]; onEdit: () => void }) {
+  // A source of the cockpit comes back by itself while the cockpit has it: removed only once gone.
+  const coreList = useCoreSources((s) => s.list);
+  const inCore = rec.protocol === 'core' && !!coreList?.some((x) => x.key === rec.url);
   const { toast, timezone } = useApp(useShallow((s) => ({ toast: s.toast, timezone: s.timezone })));
   const tick = useTick(2000);
   const [img, setImg] = useState(true);
@@ -422,10 +410,9 @@ function RecorderCard({ rec, st, admin, streams, onEdit, onDuplicate }: { rec: R
   const live = rec.protocol === 'pattern';
   const more = (e: React.MouseEvent) =>
     openContextMenu(e, [
-      { label: t('Duplicate'), icon: <Copy size={14} />, onClick: onDuplicate },
       ...(live ? [] : [{ label: t('Empty the loop'), icon: <Eraser size={14} />, disabled: !st?.oldest, onClick: () => void clearLoop() }]),
       'sep',
-      { label: t('Delete'), icon: <Trash2 size={14} />, danger: true, onClick: () => void remove() },
+      { label: inCore ? t('Delete (still in the cockpit)') : t('Delete'), icon: <Trash2 size={14} />, danger: true, disabled: inCore, onClick: () => void remove() },
     ]);
   // One line under the name: the programme on air, else the slot, else the next one.
   const info = st?.onAir
@@ -601,14 +588,17 @@ function RecorderModal({ rec, from, preset, onClose }: { rec: Recorder | null; f
         </header>
         <div className="sc-rm-body">
         <div className="sc-rm-form set-grid two">
-          <Field label={t('Name')}>
-            <input value={c.name} autoFocus onChange={(e) => set({ name: e.target.value })} />
+          {/* A source of the cockpit: its name is the cockpit's (taken again as it changes there). */}
+          <Field label={t('Name')} className={c.protocol === 'core' ? 'span2' : undefined} hint={c.protocol === 'core' ? t('Its name in the cockpit.') : undefined}>
+            <input value={c.name} autoFocus readOnly={c.protocol === 'core'} onChange={(e) => set({ name: e.target.value })} />
           </Field>
-          <Field label={t('Source')} group>
-            <Dropdown value={c.protocol} options={PROTOCOLS.map((p) => ({ value: p.value, label: t(p.label), detail: t(p.detail) }))} onChange={(v) => set(switchTo(c, v as Protocol))} />
-          </Field>
+          {c.protocol !== 'core' && (
+            <Field label={t('Source')} group>
+              <Dropdown value={c.protocol} disabled options={PROTOCOLS.map((p) => ({ value: p.value, label: t(p.label), detail: t(p.detail) }))} onChange={(v) => set(switchTo(c, v as Protocol))} />
+            </Field>
+          )}
           {c.protocol === 'core' ? (
-            <CoreFields c={c} set={set} />
+            <CoreFields c={c} set={set} fixed={!!rec} />
           ) : c.protocol === 'page' ? (
             <>
               <Field label={t('Format')}>
@@ -706,7 +696,7 @@ function RecorderModal({ rec, from, preset, onClose }: { rec: Recorder | null; f
 
 /** A source of the cockpit: chosen in its list (its picture beside), and, when the cockpit does
  * not give it as it was sent, the bitrate it is encoded at here. */
-function CoreFields({ c, set }: { c: Recorder; set: (patch: Partial<Recorder>) => void }) {
+function CoreFields({ c, set, fixed }: { c: Recorder; set: (patch: Partial<Recorder>) => void; fixed?: boolean }) {
   const { list, reachable, mxl, error } = useCoreSources();
   useEffect(() => {
     void loadCoreSources();
@@ -723,7 +713,7 @@ function CoreFields({ c, set }: { c: Recorder; set: (patch: Partial<Recorder>) =
         className="span2"
         hint={!reachable ? <span className="sc-warn-text">{t('The cockpit does not answer: {why}', { why: error })}</span> : list && list.length === 0 ? t('No source in the cockpit yet: they are added in the cockpit (Settings › Hardware, Network streams).') : undefined}
       >
-        <Dropdown value={c.url} placeholder={t('Choose a source')} options={options} onChange={(v) => set({ url: v })} />
+        <Dropdown value={c.url} disabled={fixed} placeholder={t('Choose a source')} options={options} onChange={(v) => set({ url: v })} />
       </Field>
       {picked?.relay ? (
         <p className="muted span2 sc-rm-note">{t('Recorded as the cockpit receives it: nothing is decoded or encoded again.')}</p>

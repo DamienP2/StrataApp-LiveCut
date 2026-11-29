@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect } from 'react';
-import { Ban, CalendarClock, CircleHelp, Clapperboard, Radio, Scissors, Server } from 'lucide-react';
+import { Ban, CalendarClock, CircleHelp, Clapperboard, Radio, Scissors, Settings } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
 import { loadDisplayPrefs, useDisplayPrefs } from './displayPrefs';
 import { t, useLang } from './i18n';
@@ -10,7 +10,6 @@ import { ContextMenuHost } from './ui/ContextMenu';
 import { DialogHost } from './ui/dialogs';
 import { Shortcuts } from './ui/Shortcuts';
 import { StatusPill } from './ui/StatusPill';
-import { LoadGauge } from './ui/LoadGauge';
 import { setLiveDelay } from './player';
 import { Toasts } from './ui/Toasts';
 import { FollowTip } from './ui/FollowTip';
@@ -111,7 +110,8 @@ function Shell({ route }: { route: Route }) {
     const closed = (route.page === 'system' && !system) || (route.page in pages && !pages[route.page as keyof typeof pages]);
     if (closed) void navigate(home, true);
     // The sources are in Système now; the home: the first page its role opens.
-    else if (route.page === 'recorders') void navigate(system ? '/system/sources' : home, true);
+    else if (route.page === 'recorders') void navigate(system ? '/settings/sources' : home, true);
+    else if (route.page === 'system' && location.pathname.startsWith('/system')) void navigate(location.pathname.replace(/^\/system/, '/settings'), true);
     else if (route.page === 'home') void navigate(home, true);
   }, [route.page, system, home, nothing]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -157,10 +157,9 @@ function Shell({ route }: { route: Route }) {
           {pages.extract && <Tab on={route.page === 'extract'} icon={<Scissors size={14} />} label={t('Extraction')} path="/extract" />}
           {streamer && <Tab on={route.page === 'streamer'} icon={<Radio size={14} />} label={t('Streamer')} path="/streamer" />}
           {pages.clips && <Tab on={route.page === 'clips'} icon={<Clapperboard size={14} />} label={t('Clips')} path="/clips" count={extracting} />}
-          {system && <Tab on={route.page === 'system'} icon={<Server size={14} />} label={t('System')} path="/system" />}
+          {system && <Tab on={route.page === 'system'} icon={<Settings size={14} />} label={t('Settings')} path="/settings" />}
         </div>
         <div className="spacer" />
-        <LoadGauge />
         <StatusPill />
         {!nothing && <HelpButton on={route.page === 'help'} />}
         <UserMenu named />

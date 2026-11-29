@@ -28,4 +28,9 @@ export const core: Record<string, string> = {
   'As sent (MPEG-TS)': 'Telle qu’envoyée (MPEG-TS)',
   'Choose a source of the cockpit: its picture shows at once.': 'Choisissez une source du cockpit : son image s’affiche aussitôt.',
   'Read from the stream once it is recorded (a network stream recorded as sent).': 'Lu dans le flux une fois enregistré (un flux réseau enregistré tel qu’envoyé).',
+  Settings: 'Réglages',
+  'The sources of the Strata cockpit come here by themselves (SDI, ST 2110, NDI, network streams, YouTube…).': 'Les sources du cockpit Strata arrivent ici d’elles-mêmes (SDI, ST 2110, NDI, flux réseau, YouTube…).',
+  'Delete (still in the cockpit)': 'Supprimer (encore dans le cockpit)',
+  App: 'Appli',
+  'Its name in the cockpit.': 'Son nom dans le cockpit.',
 };

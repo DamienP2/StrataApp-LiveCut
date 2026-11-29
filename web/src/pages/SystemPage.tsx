@@ -1,7 +1,9 @@
-/* /system/<section>: the list of sections on the left, the open one on the right. */
+/* /settings/<section>: LiveCut's own settings, the list of sections on the left, the open one on the
+ * right. What the Strata cockpit (the Core) does for every app is not here: the sources and the
+ * destinations, the resources and the health, YouTube, the updates. */
 import { useDisplayPref } from '../displayPrefs';
 import { lazy, Suspense, useEffect, type ComponentType, type LazyExoticComponent } from 'react';
-import { HardDrive, KeyRound, Gauge, Radio, RadioTower, SlidersHorizontal, Upload, UsersRound, MonitorPlay, Wrench } from 'lucide-react';
+import { HardDrive, KeyRound, RadioTower, SlidersHorizontal, Upload, UsersRound } from 'lucide-react';
 import { t } from '../i18n';
 import { navigate } from '../router';
 import { can, useApp, type PublicUser } from '../store';
@@ -19,7 +21,7 @@ interface Section {
 }
 
 /** Sections now part of another page (or of the Strata cockpit): their old addresses open another. */
-const MOVED: Record<string, string> = { performance: 'resources', health: 'resources', alerts: 'resources', updates: 'maintenance', users: 'groups', security: 'groups', hardware: 'sources' };
+const MOVED: Record<string, string> = { performance: 'storage', health: 'storage', alerts: 'storage', resources: 'storage', updates: 'general', maintenance: 'general', youtube: 'sources', destinations: 'sources', users: 'groups', security: 'groups', hardware: 'sources' };
 
 interface Group {
   title: string;
@@ -28,18 +30,17 @@ interface Group {
 
 export const SYSTEM: Group[] = [
   {
-    // The health, the journal and the alerts are the Strata cockpit's (Santé).
-    title: 'Monitoring',
-    sections: [{ id: 'resources', label: 'Resources', icon: Gauge, admin: true, page: page(() => import('../settings/Resources'), 'Resources') }],
-  },
-  {
-    // What the server receives (and records), where it can send it.
-    title: 'Streams',
+    // The sources are the cockpit's (they come by themselves): here, how long each one keeps its
+    // loop and the bitrate it is recorded at.
+    title: 'Recordings',
     sections: [
       { id: 'sources', label: 'Sources', icon: RadioTower, admin: true, page: page(() => import('./Recorders'), 'Recorders') },
-      { id: 'destinations', label: 'Destinations', icon: Radio, admin: true, page: page(() => import('../settings/Destinations'), 'Destinations') },
-      { id: 'sends', label: 'File servers', icon: Upload, admin: true, page: page(() => import('../settings/Sends'), 'Sends') },
+      { id: 'storage', label: 'Storage', icon: HardDrive, admin: true, page: page(() => import('../settings/Storage'), 'Storage') },
     ],
+  },
+  {
+    title: 'Clips',
+    sections: [{ id: 'sends', label: 'File servers', icon: Upload, admin: true, page: page(() => import('../settings/Sends'), 'Sends') }],
   },
   {
     title: 'Access',
@@ -50,14 +51,8 @@ export const SYSTEM: Group[] = [
     ],
   },
   {
-    title: 'Server',
-    sections: [
-      { id: 'general', label: 'General', icon: SlidersHorizontal, admin: true, page: page(() => import('../settings/General'), 'General') },
-      { id: 'storage', label: 'Storage', icon: HardDrive, admin: true, page: page(() => import('../settings/Storage'), 'Storage') },
-      { id: 'youtube', label: 'YouTube', icon: MonitorPlay, admin: true, page: page(() => import('../settings/Youtube'), 'Youtube') },
-      // The updates are the Strata cockpit's.
-      { id: 'maintenance', label: 'Maintenance', icon: Wrench, admin: true, page: page(() => import('../settings/Maintenance'), 'Maintenance') },
-    ],
+    title: 'App',
+    sections: [{ id: 'general', label: 'General', icon: SlidersHorizontal, admin: true, page: page(() => import('../settings/General'), 'General') }],
   },
 ];
 
@@ -75,8 +70,8 @@ export function SystemPage({ section }: { section?: string }) {
   // No section (or one this user may not open): the last one opened, else the first visible one.
   const [last, setLast] = useDisplayPref<string | null>('system.section', null);
   useEffect(() => {
-    if (section && MOVED[section]) void navigate(`/system/${MOVED[section]}`, true);
-    else if (!open && all.length) void navigate(`/system/${all.some((s) => s.id === last) ? last : all[0].id}`, true);
+    if (section && MOVED[section]) void navigate(`/settings/${MOVED[section]}`, true);
+    else if (!open && all.length) void navigate(`/settings/${all.some((s) => s.id === last) ? last : all[0].id}`, true);
     else if (!all.length) void navigate('/', true);
     else if (open && open.id !== last) setLast(open.id);
   }, [open, all]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -85,7 +80,7 @@ export function SystemPage({ section }: { section?: string }) {
   return (
     <SidePage
       className="sys-page"
-      wide={open?.id === 'sources' || open?.id === 'destinations' || open?.id === 'sends'}
+      wide={open?.id === 'sources' || open?.id === 'sends'}
       nav={groups.map((g) => (
         <div key={g.title} className="sys-group">
           <NavSection title={t(g.title)} />
@@ -95,7 +90,7 @@ export function SystemPage({ section }: { section?: string }) {
               icon={s.icon}
               label={t(s.label)}
               on={s.id === open?.id}
-              onClick={() => void navigate(`/system/${s.id}`)}
+              onClick={() => void navigate(`/settings/${s.id}`)}
             />
           ))}
         </div>
