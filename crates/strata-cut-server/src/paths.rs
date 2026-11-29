@@ -1,25 +1,17 @@
 //! Where the server keeps its data.
 use std::path::{Path, PathBuf};
 
-pub const SERVICE_DATA_DIR: &str = "/var/lib/strata-cut";
-
-/// The data folder of an interactive run.
+/// The data folder when the Core does not give one (`STRATA_APP_DATA`): `data` here.
 pub fn user_data_dir() -> PathBuf {
-    directories::ProjectDirs::from("com", "Strata", "Strata Cut")
-        .map(|d| d.data_dir().to_path_buf())
-        .unwrap_or_else(|| PathBuf::from("data"))
-}
-
-/// The installed service's folder if it exists, else the user's (for the `user` commands).
-pub fn cli_data_dir(given: Option<PathBuf>) -> PathBuf {
-    given.unwrap_or_else(|| {
-        let svc = PathBuf::from(SERVICE_DATA_DIR);
-        if svc.join("users.json").exists() { svc } else { user_data_dir() }
-    })
+    PathBuf::from("data")
 }
 
 /// Writes JSON atomically (`.tmp` then rename); `private` = 0600.
-pub fn write_json<T: serde::Serialize + ?Sized>(path: &Path, value: &T, private: bool) -> std::io::Result<()> {
+pub fn write_json<T: serde::Serialize + ?Sized>(
+    path: &Path,
+    value: &T,
+    private: bool,
+) -> std::io::Result<()> {
     let data = serde_json::to_vec_pretty(value).map_err(std::io::Error::other)?;
     write_atomic(path, &data, private)
 }

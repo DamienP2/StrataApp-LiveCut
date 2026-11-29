@@ -14,7 +14,11 @@ fn dir(data_dir: &Path) -> PathBuf {
 
 /// The file of a logo: only a plain id (letters, digits, - and _) names one, never a path.
 fn file(data_dir: &Path, id: &str, ext: &str) -> Option<PathBuf> {
-    let plain = !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+    let plain = !id.is_empty()
+        && id.len() <= 64
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
     plain.then(|| dir(data_dir).join(format!("{id}.{ext}")))
 }
 
@@ -37,10 +41,13 @@ pub fn kind(b: &[u8]) -> Option<(&'static str, &'static str)> {
 
 /// The logo's file and its MIME type.
 pub fn find(data_dir: &Path, id: &str) -> Option<(PathBuf, &'static str)> {
-    EXTS.iter().filter_map(|e| file(data_dir, id, e)).find(|p| p.is_file()).and_then(|p| {
-        let head = std::fs::read(&p).ok()?;
-        kind(&head).map(|(_, mime)| (p, mime))
-    })
+    EXTS.iter()
+        .filter_map(|e| file(data_dir, id, e))
+        .find(|p| p.is_file())
+        .and_then(|p| {
+            let head = std::fs::read(&p).ok()?;
+            kind(&head).map(|(_, mime)| (p, mime))
+        })
 }
 
 /// When the logo last changed (ms): the interface asks for it again when it changes.
@@ -70,15 +77,22 @@ pub fn save(data_dir: &Path, id: &str, bytes: &[u8]) -> Result<(), String> {
 /// Not an address of this machine, nor the cloud's metadata (link-local): a logo comes from the web.
 fn allowed(host: &str, port: u16) -> Result<(), String> {
     use std::net::ToSocketAddrs;
-    let addrs: Vec<_> = (host, port).to_socket_addrs().map_err(|_| format!("unknown address: {host}"))?.collect();
+    let addrs: Vec<_> = (host, port)
+        .to_socket_addrs()
+        .map_err(|_| format!("unknown address: {host}"))?
+        .collect();
     if addrs.is_empty() {
         return Err(format!("unknown address: {host}"));
     }
     for a in addrs {
         let ip = crate::guard::plain_ip(a.ip());
         let local = match ip {
-            std::net::IpAddr::V4(v) => v.is_loopback() || v.is_link_local() || v.is_unspecified() || v.is_broadcast(),
-            std::net::IpAddr::V6(v) => v.is_loopback() || v.is_unspecified() || (v.segments()[0] & 0xffc0) == 0xfe80,
+            std::net::IpAddr::V4(v) => {
+                v.is_loopback() || v.is_link_local() || v.is_unspecified() || v.is_broadcast()
+            }
+            std::net::IpAddr::V6(v) => {
+                v.is_loopback() || v.is_unspecified() || (v.segments()[0] & 0xffc0) == 0xfe80
+            }
         };
         if local {
             return Err("this address is not allowed for a logo".into());
@@ -91,28 +105,58 @@ fn allowed(host: &str, port: u16) -> Result<(), String> {
 pub fn fetch(url: &str) -> Result<Vec<u8>, String> {
     let mut url = url.trim().to_string();
     for _ in 0..4 {
-        let uri: ureq::http::Uri = url.parse().map_err(|_| "this address is not valid".to_string())?;
+        let uri: ureq::http::Uri = url
+            .parse()
+            .map_err(|_| "this address is not valid".to_string())?;
         let https = match uri.scheme_str() {
             Some("https") => true,
             Some("http") => false,
             _ => return Err("the address starts with https://".into()),
         };
-        let host = uri.host().ok_or("this address is not valid")?.trim_matches(['[', ']']).to_string();
-        allowed(&host, uri.port_u16().unwrap_or(if https { 443 } else { 80 }))?;
-        let res = crate::update::http_agent(0, Duration::from_secs(20)).get(&url).header("Accept", "image/*").call();
+        let host = uri
+            .host()
+            .ok_or("this address is not valid")?
+            .trim_matches(['[', ']'])
+            .to_string();
+        allowed(
+            &host,
+            uri.port_u16().unwrap_or(if https { 443 } else { 80 }),
+        )?;
+        let res = crate::core::http_agent(0, Duration::from_secs(20))
+            .get(&url)
+            .header("Accept", "image/*")
+            .call();
         let mut res = match res {
             Ok(r) => r,
             Err(e) => return Err(format!("cannot fetch the logo: {e}")),
         };
         if res.status().is_redirection() {
-            let to = res.headers().get("location").and_then(|v| v.to_str().ok()).ok_or("cannot fetch the logo")?;
-            url = if to.starts_with("http") { to.to_string() } else { format!("{}://{}{}", if https { "https" } else { "http" }, uri.authority().map(|a| a.as_str()).unwrap_or(&host), to) };
+            let to = res
+                .headers()
+                .get("location")
+                .and_then(|v| v.to_str().ok())
+                .ok_or("cannot fetch the logo")?;
+            url = if to.starts_with("http") {
+                to.to_string()
+            } else {
+                format!(
+                    "{}://{}{}",
+                    if https { "https" } else { "http" },
+                    uri.authority().map(|a| a.as_str()).unwrap_or(&host),
+                    to
+                )
+            };
             continue;
         }
         if !res.status().is_success() {
             return Err(format!("cannot fetch the logo ({})", res.status()));
         }
-        return res.body_mut().with_config().limit(MAX as u64 + 1).read_to_vec().map_err(|_| "the logo is 2 MB at most".to_string());
+        return res
+            .body_mut()
+            .with_config()
+            .limit(MAX as u64 + 1)
+            .read_to_vec()
+            .map_err(|_| "the logo is 2 MB at most".to_string());
     }
     Err("too many redirections".into())
 }
@@ -125,7 +169,11 @@ mod tests {
     fn kinds() {
         assert_eq!(kind(b"\x89PNG\r\n\x1a\nxxxx").map(|k| k.0), Some("png"));
         assert_eq!(kind(&[0xFF, 0xD8, 0xFF, 0xE0]).map(|k| k.0), Some("jpg"));
-        assert_eq!(kind(b"<?xml version=\"1.0\"?>\n<svg xmlns=\"http://www.w3.org/2000/svg\"/>").map(|k| k.0), Some("svg"));
+        assert_eq!(
+            kind(b"<?xml version=\"1.0\"?>\n<svg xmlns=\"http://www.w3.org/2000/svg\"/>")
+                .map(|k| k.0),
+            Some("svg")
+        );
         assert_eq!(kind(b"<html><body>no</body></html>"), None);
         assert!(allowed("127.0.0.1", 80).is_err());
         assert!(allowed("169.254.169.254", 80).is_err());
@@ -134,6 +182,9 @@ mod tests {
         assert!(file(d, "../clips/abc", "jpg").is_none());
         assert!(file(d, "..", "jpg").is_none());
         assert!(file(d, "", "jpg").is_none());
-        assert_eq!(file(d, "0a1b2c3d4e5f", "png"), Some(PathBuf::from("/data/logos/0a1b2c3d4e5f.png")));
+        assert_eq!(
+            file(d, "0a1b2c3d4e5f", "png"),
+            Some(PathBuf::from("/data/logos/0a1b2c3d4e5f.png"))
+        );
     }
 }

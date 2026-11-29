@@ -17,7 +17,14 @@ pub fn not_found(what: &str) -> (StatusCode, String) {
     (StatusCode::NOT_FOUND, format!("no such {what}"))
 }
 pub fn require(cond: bool) -> ApiResult<()> {
-    if cond { Ok(()) } else { Err((StatusCode::FORBIDDEN, "you do not have the rights for this".into())) }
+    if cond {
+        Ok(())
+    } else {
+        Err((
+            StatusCode::FORBIDDEN,
+            "you do not have the rights for this".into(),
+        ))
+    }
 }
 
 /// Runs blocking work (Argon2, files, outgoing HTTP) off the async threads.
@@ -33,21 +40,14 @@ pub fn router() -> Router<Shared> {
     Router::new()
         .merge(crate::auth::routes())
         .merge(crate::resources::routes())
-        .merge(crate::alerts::routes())
         .merge(crate::program::routes())
         .merge(crate::slates::routes())
         .merge(crate::pages::routes())
-        .merge(crate::users::routes())
         .merge(crate::groups::routes())
         .merge(crate::roles::routes())
         .merge(crate::prefs::routes())
         .merge(crate::system::routes())
-        .merge(crate::health::routes())
-        .merge(crate::logs::routes())
-        .merge(crate::update::routes())
-        .merge(crate::sso::routes())
         .merge(crate::ws::routes())
-        .merge(crate::ntp::routes())
         .merge(crate::storage::routes())
         .merge(crate::recorder::routes())
         .merge(crate::clips::routes())

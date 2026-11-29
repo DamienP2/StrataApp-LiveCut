@@ -62,7 +62,11 @@ pub struct MediaInfo {
 
 impl MediaInfo {
     pub fn fps(&self) -> f64 {
-        if self.fps_den == 0 { 25.0 } else { self.fps_num as f64 / self.fps_den as f64 }
+        if self.fps_den == 0 {
+            25.0
+        } else {
+            self.fps_num as f64 / self.fps_den as f64
+        }
     }
 }
 
@@ -102,15 +106,30 @@ pub const AUDIO: &str = "audio";
 
 impl Run {
     pub fn new(dir: PathBuf, meta: RunMeta) -> Self {
-        Run { meta, dir, master: VecDeque::new(), video: Track::default(), audio: Track::default(), live: true }
+        Run {
+            meta,
+            dir,
+            master: VecDeque::new(),
+            video: Track::default(),
+            audio: Track::default(),
+            live: true,
+        }
     }
 
     pub fn track(&self, video: bool) -> &Track {
-        if video { &self.video } else { &self.audio }
+        if video {
+            &self.video
+        } else {
+            &self.audio
+        }
     }
 
     pub fn track_mut(&mut self, video: bool) -> &mut Track {
-        if video { &mut self.video } else { &mut self.audio }
+        if video {
+            &mut self.video
+        } else {
+            &mut self.audio
+        }
     }
 
     pub fn track_dir(&self, video: bool) -> PathBuf {
@@ -161,7 +180,14 @@ impl Run {
 
     /// What the run takes on disk: the original segments and the proxies.
     pub fn bytes(&self) -> u64 {
-        self.master.iter().map(|s| s.bytes).sum::<u64>() + self.video.segs.iter().chain(self.audio.segs.iter()).map(|p| p.bytes).sum::<u64>()
+        self.master.iter().map(|s| s.bytes).sum::<u64>()
+            + self
+                .video
+                .segs
+                .iter()
+                .chain(self.audio.segs.iter())
+                .map(|p| p.bytes)
+                .sum::<u64>()
     }
 
     pub fn master_path(&self, n: u32) -> PathBuf {
@@ -180,7 +206,12 @@ impl Run {
     }
 
     pub fn append_proxy(&mut self, video: bool, s: PSeg) {
-        append_line(&self.dir.join(if video { "video.jsonl" } else { "audio.jsonl" }), &s);
+        append_line(
+            &self
+                .dir
+                .join(if video { "video.jsonl" } else { "audio.jsonl" }),
+            &s,
+        );
         self.track_mut(video).segs.push_back(s);
     }
 
@@ -193,9 +224,16 @@ impl Run {
         let meta: RunMeta = crate::paths::read_json(&dir.join("run.json"))?;
         let mut run = Run::new(dir.to_path_buf(), meta);
         run.live = false;
-        run.master = read_lines::<Seg>(&dir.join("master.jsonl")).into_iter().filter(|s| run.master_path(s.n).exists()).collect();
+        run.master = read_lines::<Seg>(&dir.join("master.jsonl"))
+            .into_iter()
+            .filter(|s| run.master_path(s.n).exists())
+            .collect();
         for video in [true, false] {
-            let segs: VecDeque<PSeg> = read_lines::<PSeg>(&dir.join(if video { "video.jsonl" } else { "audio.jsonl" })).into_iter().filter(|s| run.proxy_path(video, s.n).exists()).collect();
+            let segs: VecDeque<PSeg> =
+                read_lines::<PSeg>(&dir.join(if video { "video.jsonl" } else { "audio.jsonl" }))
+                    .into_iter()
+                    .filter(|s| run.proxy_path(video, s.n).exists())
+                    .collect();
             if let Ok(init) = std::fs::read(run.track_dir(video).join("init.mp4")) {
                 if let Some((offset, ts)) = mp4::track_offset(&init) {
                     // On the recording's turn of 26 h 30 (see `same_turn`), its fragments too.
@@ -217,28 +255,47 @@ impl Run {
                 }
             }
         }
-        let waves: Vec<(u32, Vec<u8>)> = run.audio.segs.iter().filter_map(|s| std::fs::read(run.wave_path(s.n)).ok().map(|w| (s.n, w))).collect();
+        let waves: Vec<(u32, Vec<u8>)> = run
+            .audio
+            .segs
+            .iter()
+            .filter_map(|s| std::fs::read(run.wave_path(s.n)).ok().map(|w| (s.n, w)))
+            .collect();
         for (n, w) in waves {
             run.audio.waves.insert(n, std::sync::Arc::new(w));
         }
-        if run.master.is_empty() { None } else { Some(run) }
+        if run.master.is_empty() {
+            None
+        } else {
+            Some(run)
+        }
     }
 }
 
 fn append_line<T: Serialize>(path: &Path, v: &T) {
-    let r = std::fs::OpenOptions::new().create(true).append(true).open(path).and_then(|mut f| {
-        let mut line = serde_json::to_vec(v).map_err(std::io::Error::other)?;
-        line.push(b'\n');
-        f.write_all(&line)
-    });
+    let r = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .and_then(|mut f| {
+            let mut line = serde_json::to_vec(v).map_err(std::io::Error::other)?;
+            line.push(b'\n');
+            f.write_all(&line)
+        });
     if let Err(e) = r {
         tracing::error!("{}: {e}", path.display());
     }
 }
 
 fn read_lines<T: serde::de::DeserializeOwned>(path: &Path) -> Vec<T> {
-    let Ok(f) = std::fs::File::open(path) else { return Vec::new() };
-    std::io::BufReader::new(f).lines().map_while(Result::ok).filter_map(|l| serde_json::from_str(&l).ok()).collect()
+    let Ok(f) = std::fs::File::open(path) else {
+        return Vec::new();
+    };
+    std::io::BufReader::new(f)
+        .lines()
+        .map_while(Result::ok)
+        .filter_map(|l| serde_json::from_str(&l).ok())
+        .collect()
 }
 
 /// Rewrites a run's index files after old segments were removed.
@@ -250,9 +307,29 @@ pub fn rewrite_index(run: &Run) {
         }
         let _ = crate::paths::write_atomic(&run.dir.join(name), data.as_bytes(), false);
     };
-    write("master.jsonl", run.master.iter().filter_map(|s| serde_json::to_string(s).ok()).collect());
-    write("video.jsonl", run.video.segs.iter().filter_map(|s| serde_json::to_string(s).ok()).collect());
-    write("audio.jsonl", run.audio.segs.iter().filter_map(|s| serde_json::to_string(s).ok()).collect());
+    write(
+        "master.jsonl",
+        run.master
+            .iter()
+            .filter_map(|s| serde_json::to_string(s).ok())
+            .collect(),
+    );
+    write(
+        "video.jsonl",
+        run.video
+            .segs
+            .iter()
+            .filter_map(|s| serde_json::to_string(s).ok())
+            .collect(),
+    );
+    write(
+        "audio.jsonl",
+        run.audio
+            .segs
+            .iter()
+            .filter_map(|s| serde_json::to_string(s).ok())
+            .collect(),
+    );
 }
 
 /// The sound level drawn under the timeline: 100 values per second, the
@@ -277,7 +354,10 @@ pub mod wave {
         let mut cmd = std::process::Command::new(ffmpeg);
         super::super::background_std(&mut cmd);
         let out = cmd
-            .args(["-v", "error", "-i", &input, "-map", "0:a:0", "-ac", "1", "-ar", "8000", "-f", "s16le", "pipe:1"])
+            .args([
+                "-v", "error", "-i", &input, "-map", "0:a:0", "-ac", "1", "-ar", "8000", "-f",
+                "s16le", "pipe:1",
+            ])
             .stdin(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .output()
@@ -295,7 +375,11 @@ pub mod wave {
         let (mut at, mut t) = (0usize, 0.0f64);
         for (i, d) in durations.enumerate() {
             t += d;
-            let end = if i + 1 == n { all.len() } else { ((t * PER_SECOND).round() as usize).clamp(at, all.len()) };
+            let end = if i + 1 == n {
+                all.len()
+            } else {
+                ((t * PER_SECOND).round() as usize).clamp(at, all.len())
+            };
             out.push(all[at..end].to_vec());
             at = end;
         }
@@ -306,7 +390,13 @@ pub mod wave {
     pub fn levels(pcm: &[u8]) -> Vec<u8> {
         pcm.chunks(160)
             .map(|c| {
-                let peak = c.as_chunks::<2>().0.iter().map(|b| i16::from_le_bytes(*b).unsigned_abs()).max().unwrap_or(0);
+                let peak = c
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|b| i16::from_le_bytes(*b).unsigned_abs())
+                    .max()
+                    .unwrap_or(0);
                 level(peak as f64 / 32768.0)
             })
             .collect()
@@ -356,18 +446,32 @@ pub mod mp4 {
 
     fn find(b: &[u8], start: usize, end: usize, path: &[&[u8; 4]]) -> Option<(usize, usize)> {
         let (first, rest) = path.split_first()?;
-        let (_, s, e) = children(b, start, end).into_iter().find(|(t, _, _)| t == *first)?;
-        if rest.is_empty() { Some((s, e)) } else { find(b, s, e, rest) }
+        let (_, s, e) = children(b, start, end)
+            .into_iter()
+            .find(|(t, _, _)| t == *first)?;
+        if rest.is_empty() {
+            Some((s, e))
+        } else {
+            find(b, s, e, rest)
+        }
     }
 
     /// From an init segment: (time of media time 0 in seconds, media timescale),
     /// read from the edit list FFmpeg writes instead of shifting the fragments.
     pub fn track_offset(init: &[u8]) -> Option<(f64, u32)> {
         let (ms, _) = find(init, 0, init.len(), &[b"moov", b"mvhd"])?;
-        let movie_ts = if init[ms] == 1 { be32(init, ms + 20)? } else { be32(init, ms + 12)? };
+        let movie_ts = if init[ms] == 1 {
+            be32(init, ms + 20)?
+        } else {
+            be32(init, ms + 12)?
+        };
         let (ts_start, ts_end) = find(init, 0, init.len(), &[b"moov", b"trak"])?;
         let (md, _) = find(init, ts_start, ts_end, &[b"mdia", b"mdhd"])?;
-        let media_ts = if init[md] == 1 { be32(init, md + 20)? } else { be32(init, md + 12)? };
+        let media_ts = if init[md] == 1 {
+            be32(init, md + 20)?
+        } else {
+            be32(init, md + 12)?
+        };
         if movie_ts == 0 || media_ts == 0 {
             return None;
         }
@@ -377,7 +481,15 @@ pub mod mp4 {
             let count = be32(init, es + 4)?;
             let mut at = es + 8;
             for _ in 0..count {
-                let (dur, media_time, len) = if v1 { (be64(init, at)? as f64, be64(init, at + 8)? as i64, 20) } else { (be32(init, at)? as f64, be32(init, at + 4)? as i32 as i64, 12) };
+                let (dur, media_time, len) = if v1 {
+                    (be64(init, at)? as f64, be64(init, at + 8)? as i64, 20)
+                } else {
+                    (
+                        be32(init, at)? as f64,
+                        be32(init, at + 4)? as i32 as i64,
+                        12,
+                    )
+                };
                 if media_time == -1 {
                     offset += dur / movie_ts as f64; // empty edit: the track starts later
                 } else {
@@ -393,7 +505,11 @@ pub mod mp4 {
     /// The decode time of a fragment's first sample (first `tfdt`), in its timescale.
     pub fn first_tfdt(seg: &[u8]) -> Option<u64> {
         let (s, _) = find(seg, 0, seg.len(), &[b"moof", b"traf", b"tfdt"])?;
-        if seg[s] == 1 { be64(seg, s + 4) } else { be32(seg, s + 4).map(u64::from) }
+        if seg[s] == 1 {
+            be64(seg, s + 4)
+        } else {
+            be32(seg, s + 4).map(u64::from)
+        }
     }
 
     /// An init segment without its edit lists (`edts`). FFmpeg writes one that delays the track by
@@ -442,8 +558,16 @@ pub mod mp4 {
         match &typ {
             b"avc1" | b"avc3" => {
                 // VisualSampleEntry: 78 bytes before its child boxes.
-                let (cs, _) = children(init, es + 78, ee).into_iter().find(|(t, _, _)| t == b"avcC").map(|(_, s, e)| (s, e))?;
-                Some(format!("avc1.{:02x}{:02x}{:02x}", init.get(cs + 1)?, init.get(cs + 2)?, init.get(cs + 3)?))
+                let (cs, _) = children(init, es + 78, ee)
+                    .into_iter()
+                    .find(|(t, _, _)| t == b"avcC")
+                    .map(|(_, s, e)| (s, e))?;
+                Some(format!(
+                    "avc1.{:02x}{:02x}{:02x}",
+                    init.get(cs + 1)?,
+                    init.get(cs + 2)?,
+                    init.get(cs + 3)?
+                ))
             }
             b"mp4a" => Some("mp4a.40.2".into()),
             _ => None,
@@ -458,12 +582,25 @@ mod tests {
     #[test]
     fn edits_left_out() {
         // moov { trak { tkhd, edts { elst }, mdia } }
-        let bx = |t: &[u8], body: &[u8]| -> Vec<u8> { let mut v = ((body.len() + 8) as u32).to_be_bytes().to_vec(); v.extend_from_slice(t); v.extend_from_slice(body); v };
-        let trak = [bx(b"tkhd", &[1, 2, 3]), bx(b"edts", &bx(b"elst", &[0; 16])), bx(b"mdia", &[4, 5])].concat();
+        let bx = |t: &[u8], body: &[u8]| -> Vec<u8> {
+            let mut v = ((body.len() + 8) as u32).to_be_bytes().to_vec();
+            v.extend_from_slice(t);
+            v.extend_from_slice(body);
+            v
+        };
+        let trak = [
+            bx(b"tkhd", &[1, 2, 3]),
+            bx(b"edts", &bx(b"elst", &[0; 16])),
+            bx(b"mdia", &[4, 5]),
+        ]
+        .concat();
         let init = [bx(b"ftyp", b"isom"), bx(b"moov", &bx(b"trak", &trak))].concat();
         let out = mp4::without_edits(&init);
         let want_trak = [bx(b"tkhd", &[1, 2, 3]), bx(b"mdia", &[4, 5])].concat();
-        assert_eq!(out, [bx(b"ftyp", b"isom"), bx(b"moov", &bx(b"trak", &want_trak))].concat());
+        assert_eq!(
+            out,
+            [bx(b"ftyp", b"isom"), bx(b"moov", &bx(b"trak", &want_trak))].concat()
+        );
         // Not readable: unchanged.
         assert_eq!(mp4::without_edits(&[0, 0, 0, 3, 1]), vec![0, 0, 0, 3, 1]);
     }
@@ -471,8 +608,14 @@ mod tests {
     #[test]
     fn wave_split_by_durations() {
         // 3 fragments of 1 s, 1.02 s and the rest: 100 levels a second.
-        let parts = wave::split((0..310u32).map(|x| x as u8).collect(), [1.0, 1.02, 1.0].into_iter());
-        assert_eq!(parts.iter().map(Vec::len).collect::<Vec<_>>(), vec![100, 102, 108]);
+        let parts = wave::split(
+            (0..310u32).map(|x| x as u8).collect(),
+            [1.0, 1.02, 1.0].into_iter(),
+        );
+        assert_eq!(
+            parts.iter().map(Vec::len).collect::<Vec<_>>(),
+            vec![100, 102, 108]
+        );
         assert_eq!(parts[1][0], 100);
         // One fragment: all its levels.
         assert_eq!(wave::split(vec![1; 40], [0.0].into_iter())[0].len(), 40);
@@ -481,7 +624,13 @@ mod tests {
     fn run_with(segs: &[(f64, f64, f64)]) -> Run {
         let mut r = Run::new(PathBuf::from("/nonexistent"), RunMeta::default());
         for (i, (t0, t1, w)) in segs.iter().enumerate() {
-            r.master.push_back(Seg { n: i as u32, t0: *t0, t1: *t1, wall0: *w, bytes: 1 });
+            r.master.push_back(Seg {
+                n: i as u32,
+                t0: *t0,
+                t1: *t1,
+                wall0: *w,
+                bytes: 1,
+            });
         }
         r
     }

@@ -1,14 +1,21 @@
 //! The System page: server facts, settings, hot restart, machine metrics (spec § 2.3, 5.10).
-use axum::{extract::State, http::StatusCode, routing::{get, post, put}, Json, Router};
+use axum::{
+    extract::State,
+    http::StatusCode,
+    routing::{get, post, put},
+    Json, Router,
+};
 use serde_json::{json, Value};
 
 use crate::{
     api::{bad, blocking, internal, require, ApiResult},
     auth::CurrentUser,
     config::ServerConfig,
-    sso::MASK,
     state::Shared,
 };
+
+/// What a saved secret is sent back as.
+pub const MASK: &str = "••••••••";
 
 pub fn routes() -> Router<Shared> {
     Router::new()
@@ -20,16 +27,9 @@ pub fn routes() -> Router<Shared> {
         .route("/api/player/trace", post(player_trace))
 }
 
-/// The settings as a client sees them: the SSO secret masked.
+/// The settings as a client sees them: the secrets masked.
 pub fn masked(cfg: &ServerConfig) -> ServerConfig {
     let mut c = cfg.clone();
-    if !c.security.sso.client_secret.is_empty() {
-        c.security.sso.client_secret = MASK.into();
-    }
-    // The mail server's password: never sent back.
-    if !c.alerts.smtp_password.is_empty() {
-        c.alerts.smtp_password = MASK.into();
-    }
     // A YouTube account's cookies and its token: never sent back.
     if !c.youtube.cookies.is_empty() {
         c.youtube.cookies = MASK.into();
@@ -38,15 +38,6 @@ pub fn masked(cfg: &ServerConfig) -> ServerConfig {
         c.youtube.po_token = MASK.into();
     }
     c
-}
-
-/// Every network interface but the loopback: `[{name, ip}]`.
-pub fn interfaces() -> Vec<Value> {
-    let mut list: Vec<(String, String)> = if_addrs::get_if_addrs()
-        .map(|l| l.into_iter().filter(|i| !i.is_loopback()).map(|i| (i.name.clone(), i.ip().to_string())).collect())
-        .unwrap_or_default();
-    list.sort();
-    list.into_iter().map(|(name, ip)| json!({"name": name, "ip": ip})).collect()
 }
 
 /// `{version, os, arch, hostname, cpus, bind, uptimeSecs, timezone}`, and for an admin `{dataDir, interfaces, config}`.
@@ -65,7 +56,6 @@ pub fn info(s: &Shared, with_config: bool) -> Value {
     // Where the server keeps its files and its network cards: for the admins only.
     if with_config {
         v["dataDir"] = json!(s.data_dir.display().to_string());
-        v["interfaces"] = json!(interfaces());
         v["config"] = serde_json::to_value(masked(&cfg)).unwrap_or(Value::Null);
     }
     v
@@ -73,56 +63,58 @@ pub fn info(s: &Shared, with_config: bool) -> Value {
 
 /// Public, for supervision and the Updates page waiting for the restart: `{name, version, bind, needsSetup}`.
 async fn health(State(s): State<Shared>) -> Json<Value> {
-    Json(json!({"name": s.config.load().name, "version": crate::VERSION, "bind": s.bind.to_string(), "needsSetup": s.auth.needs_setup()}))
+    Json(
+        json!({"name": crate::auth::server_name(&s), "version": crate::VERSION, "bind": s.bind.to_string(), "needsSetup": false}),
+    )
 }
 
-async fn get_system(State(s): State<Shared>, CurrentUser(me): CurrentUser) -> ApiResult<Json<Value>> {
+async fn get_system(
+    State(s): State<Shared>,
+    CurrentUser(me): CurrentUser,
+) -> ApiResult<Json<Value>> {
     let s2 = s.clone();
     Ok(Json(blocking(move || info(&s2, me.is_admin())).await?))
 }
 
-async fn put_config(State(s): State<Shared>, CurrentUser(me): CurrentUser, Json(mut cfg): Json<ServerConfig>) -> ApiResult<StatusCode> {
+async fn put_config(
+    State(s): State<Shared>,
+    CurrentUser(me): CurrentUser,
+    Json(mut cfg): Json<ServerConfig>,
+) -> ApiResult<StatusCode> {
     require(me.is_admin())?;
     cfg.normalize();
     cfg.validate().map_err(bad)?;
     let old = s.config.load_full();
-    // A saved secret goes only where it went: another provider or mail server, it is given again.
-    if cfg.security.sso.client_secret == MASK {
-        let (n, o) = (&cfg.security.sso, &old.security.sso);
-        if (n.provider.as_str(), n.issuer.trim(), n.client_id.trim()) != (o.provider.as_str(), o.issuer.trim(), o.client_id.trim()) && !o.client_secret.is_empty() {
-            return Err(bad("give the client secret again for this provider"));
-        }
-        cfg.security.sso.client_secret = old.security.sso.client_secret.clone();
-    }
-    if cfg.alerts.smtp_password == MASK {
-        let (n, o) = (&cfg.alerts, &old.alerts);
-        if (n.smtp_host.trim(), n.smtp_port, n.smtp_security.as_str(), n.smtp_user.trim()) != (o.smtp_host.trim(), o.smtp_port, o.smtp_security.as_str(), o.smtp_user.trim()) && !o.smtp_password.is_empty() {
-            return Err(bad("give the password again for this server"));
-        }
-        cfg.alerts.smtp_password = old.alerts.smtp_password.clone();
-    }
+    // The name and the time zone are the Core's.
+    cfg.name = old.name.clone();
+    cfg.timezone = old.timezone.clone();
     if cfg.youtube.cookies == MASK {
         cfg.youtube.cookies = old.youtube.cookies.clone();
     }
     if cfg.youtube.po_token == MASK {
         cfg.youtube.po_token = old.youtube.po_token.clone();
     }
-    if cfg.bind != old.bind {
-        if let Some(addr) = cfg.bind.filter(|a| *a != s.bind) {
-            blocking(move || std::net::TcpListener::bind(addr).map(drop)).await?.map_err(|e| bad(format!("cannot listen on {addr}: {e}")))?;
-        }
-    }
     // The space given to each use must really be there.
-    if cfg.loops_max_gb != old.loops_max_gb || cfg.clips_max_gb != old.clips_max_gb || cfg.recordings_dir != old.recordings_dir || cfg.clips_dir != old.clips_dir {
+    if cfg.loops_max_gb != old.loops_max_gb
+        || cfg.clips_max_gb != old.clips_max_gb
+        || cfg.recordings_dir != old.recordings_dir
+        || cfg.clips_dir != old.clips_dir
+    {
         let (s2, c2) = (s.clone(), cfg.clone());
-        blocking(move || crate::storage::check_allocation(&s2, &c2)).await?.map_err(bad)?;
+        blocking(move || crate::storage::check_allocation(&s2, &c2))
+            .await?
+            .map_err(bad)?;
     }
     // A new folder for the loops or the clips: the service must be able to write there.
     if cfg.recordings_dir != old.recordings_dir {
-        crate::storage::ensure_writable(&s.data_dir, &cfg.recordings_dir(&s.data_dir)).await.map_err(bad)?;
+        crate::storage::ensure_writable(&s.data_dir, &cfg.recordings_dir(&s.data_dir))
+            .await
+            .map_err(bad)?;
     }
     if cfg.clips_dir != old.clips_dir {
-        crate::storage::ensure_writable(&s.data_dir, &cfg.clips_dir(&s.data_dir)).await.map_err(bad)?;
+        crate::storage::ensure_writable(&s.data_dir, &cfg.clips_dir(&s.data_dir))
+            .await
+            .map_err(bad)?;
     }
     let data = s.data_dir.clone();
     let c = cfg.clone();
@@ -155,7 +147,10 @@ struct PlayerTrace {
 
 /// The browser's player went back during the first minute of a live: what led to it, in the
 /// journal (Système › Santé) for the support. A few per user and per 10 minutes.
-async fn player_trace(CurrentUser(me): CurrentUser, Json(t): Json<PlayerTrace>) -> ApiResult<StatusCode> {
+async fn player_trace(
+    CurrentUser(me): CurrentUser,
+    Json(t): Json<PlayerTrace>,
+) -> ApiResult<StatusCode> {
     static SEEN: std::sync::Mutex<Vec<(String, i64)>> = std::sync::Mutex::new(Vec::new());
     let now = crate::recorder::now_ms();
     {
@@ -166,7 +161,8 @@ async fn player_trace(CurrentUser(me): CurrentUser, Json(t): Json<PlayerTrace>) 
         }
         seen.push((me.username.clone(), now));
     }
-    let clip = |x: &str, n: usize| -> String { x.chars().filter(|c| !c.is_control()).take(n).collect() };
+    let clip =
+        |x: &str, n: usize| -> String { x.chars().filter(|c| !c.is_control()).take(n).collect() };
     let browser = if t.ua.contains("Firefox/") {
         "Firefox"
     } else if t.ua.contains("Edg/") {
@@ -179,7 +175,13 @@ async fn player_trace(CurrentUser(me): CurrentUser, Json(t): Json<PlayerTrace>) 
         "other"
     };
     let events: Vec<String> = t.events.iter().take(40).map(|e| clip(e, 200)).collect();
-    tracing::info!("player: the live went back {:.1} s ({}, {browser}, {}): {}", t.back, clip(&t.page, 80), me.username, events.join(" | "));
+    tracing::info!(
+        "player: the live went back {:.1} s ({}, {browser}, {}): {}",
+        t.back,
+        clip(&t.page, 80),
+        me.username,
+        events.join(" | ")
+    );
     tracing::info!("player: browser {}", clip(&t.ua, 200));
     Ok(StatusCode::NO_CONTENT)
 }
@@ -198,7 +200,11 @@ async fn metrics(State(s): State<Shared>, CurrentUser(_me): CurrentUser) -> ApiR
             .fold(0.0_f64, f64::max)
     })
     .await?;
-    let memory = if m.mem_total > 0 { m.mem_used as f64 / m.mem_total as f64 * 100.0 } else { 0.0 };
+    let memory = if m.mem_total > 0 {
+        m.mem_used as f64 / m.mem_total as f64 * 100.0
+    } else {
+        0.0
+    };
     let out_mbps = s.streams.out_kbps() / 1000.0;
     let limit = s.config.load().limits.upload_mbps;
     let upload = (limit > 0.0).then(|| out_mbps / limit * 100.0);
@@ -216,8 +222,8 @@ mod tests {
     #[test]
     fn secret_masked() {
         let mut c = ServerConfig::default();
-        assert_eq!(masked(&c).security.sso.client_secret, "");
-        c.security.sso.client_secret = "s3cret".into();
-        assert_eq!(masked(&c).security.sso.client_secret, MASK);
+        assert_eq!(masked(&c).youtube.cookies, "");
+        c.youtube.cookies = "cookies".into();
+        assert_eq!(masked(&c).youtube.cookies, MASK);
     }
 }

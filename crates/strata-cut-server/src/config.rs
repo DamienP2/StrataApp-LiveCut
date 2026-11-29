@@ -1,6 +1,6 @@
 //! The server's settings (`config.json`).
 use serde::{Deserialize, Serialize};
-use std::{net::SocketAddr, path::{Path, PathBuf}};
+use std::path::{Path, PathBuf};
 
 pub const BRAND: &str = "Strata LiveCut";
 
@@ -9,14 +9,9 @@ pub const BRAND: &str = "Strata LiveCut";
 pub struct ServerConfig {
     #[serde(default = "default_name")]
     pub name: String,
-    #[serde(default)]
-    pub bind: Option<SocketAddr>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub trusted_origins: Vec<String>,
-    #[serde(default = "default_timezone")]
+    /// The server's time zone: the Core's (`/api/hardware/shared`), else the system's.
+    #[serde(default = "default_timezone", skip_serializing)]
     pub timezone: String,
-    #[serde(default)]
-    pub security: Security,
     /// Where the loops are written (empty = `<data>/loops`).
     #[serde(default)]
     pub recordings_dir: String,
@@ -40,18 +35,12 @@ pub struct ServerConfig {
     /// Space always left free on the disks, % (the oldest recordings go first).
     #[serde(default = "default_keep_free")]
     pub keep_free_percent: u32,
-    /// The machine's NTP servers (empty = the system's default).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub ntp: Vec<String>,
     /// YouTube lives: what yt-dlp uses so that YouTube lets the server through.
     #[serde(default)]
     pub youtube: Youtube,
     /// The resources' guard: a new recording or stream refused past these limits.
     #[serde(default)]
     pub limits: crate::limits::Limits,
-    /// Alerts (Système › Alertes): problems told to a webhook and by e-mail.
-    #[serde(default)]
-    pub alerts: crate::alerts::Alerts,
     /// How far behind the newest frames the app's live plays (the browser's player).
     #[serde(default)]
     pub live_delay: LiveDelay,
@@ -69,7 +58,10 @@ pub struct LiveDelay {
 
 impl Default for LiveDelay {
     fn default() -> Self {
-        LiveDelay { enabled: true, seconds: 10.0 }
+        LiveDelay {
+            enabled: true,
+            seconds: 10.0,
+        }
     }
 }
 
@@ -97,13 +89,6 @@ pub struct Youtube {
 /// The YouTube clients offered ("": yt-dlp's choice).
 pub const YOUTUBE_CLIENTS: [&str; 7] = ["", "tv", "web_safari", "mweb", "web", "ios", "android_vr"];
 
-#[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
-#[serde(rename_all = "camelCase")]
-pub struct Security {
-    #[serde(default)]
-    pub sso: crate::sso::SsoConfig,
-}
-
 fn default_keep_free() -> u32 {
     5
 }
@@ -114,7 +99,10 @@ fn default_name() -> String {
     BRAND.into()
 }
 fn default_timezone() -> String {
-    jiff::tz::TimeZone::system().iana_name().unwrap_or("UTC").to_string()
+    jiff::tz::TimeZone::system()
+        .iana_name()
+        .unwrap_or("UTC")
+        .to_string()
 }
 
 impl Default for ServerConfig {
@@ -130,13 +118,18 @@ impl ServerConfig {
 
     pub fn load(data_dir: &Path) -> Self {
         let path = Self::path(data_dir);
-        let raw: Option<serde_json::Value> = std::fs::read(&path).ok().and_then(|d| serde_json::from_slice(&d).ok());
-        let mut cfg: ServerConfig = raw.as_ref().and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_else(|| {
-            if path.exists() {
-                tracing::error!("{}: invalid, default settings used", path.display());
-            }
-            Self::default()
-        });
+        let raw: Option<serde_json::Value> = std::fs::read(&path)
+            .ok()
+            .and_then(|d| serde_json::from_slice(&d).ok());
+        let mut cfg: ServerConfig = raw
+            .as_ref()
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .unwrap_or_else(|| {
+                if path.exists() {
+                    tracing::error!("{}: invalid, default settings used", path.display());
+                }
+                Self::default()
+            });
         cfg.normalize();
         if raw.as_ref() != Some(&serde_json::to_value(&cfg).unwrap()) {
             if let Err(e) = cfg.save(data_dir) {
@@ -156,7 +149,6 @@ impl ServerConfig {
         if self.name == "Strata Cut" {
             self.name = BRAND.into();
         }
-        self.trusted_origins = self.trusted_origins.iter().map(|o| o.trim().trim_end_matches('/').to_string()).filter(|o| !o.is_empty()).collect();
         self.recordings_dir = self.recordings_dir.trim().to_string();
         self.clips_dir = self.clips_dir.trim().to_string();
         self.youtube.client = self.youtube.client.trim().to_string();
@@ -167,20 +159,11 @@ impl ServerConfig {
         self.loops_max_gb = 0.0;
         self.clips_max_gb = 0.0;
         self.keep_free_percent = self.keep_free_percent.clamp(1, 50);
-        self.alerts.normalize();
         self.clips_keep_days = self.clips_keep_days.min(3650);
         self.programmed_keep_days = self.programmed_keep_days.min(3650);
-        let mut ntp: Vec<String> = Vec::new();
-        for s in self.ntp.iter().flat_map(|s| s.split([' ', ',', ';'])).map(str::trim).filter(|s| !s.is_empty()) {
-            if !ntp.iter().any(|x| x.eq_ignore_ascii_case(s)) {
-                ntp.push(s.to_string());
-            }
-        }
-        self.ntp = ntp;
         if jiff::tz::TimeZone::get(&self.timezone).is_err() {
             self.timezone = default_timezone();
         }
-        self.security.sso.normalize();
     }
 
     pub fn validate(&self) -> Result<(), String> {
@@ -188,29 +171,29 @@ impl ServerConfig {
             return Err("the server name cannot be empty".into());
         }
         self.limits.validate()?;
-        self.alerts.validate()?;
-        if !self.live_delay.seconds.is_finite() || !(3.0..=60.0).contains(&self.live_delay.seconds) {
+        if !self.live_delay.seconds.is_finite() || !(3.0..=60.0).contains(&self.live_delay.seconds)
+        {
             return Err("the delay of the live shown is 3 to 60 s".into());
-        }
-        if self.ntp.len() > 8 {
-            return Err("8 ntp servers at most".into());
         }
         let y = &self.youtube;
         if !YOUTUBE_CLIENTS.contains(&y.client.as_str()) {
             return Err("unknown youtube client".into());
         }
-        if !y.proxy.is_empty() && !["http://", "https://", "socks5://", "socks5h://"].iter().any(|p| y.proxy.starts_with(p)) {
+        if !y.proxy.is_empty()
+            && !["http://", "https://", "socks5://", "socks5h://"]
+                .iter()
+                .any(|p| y.proxy.starts_with(p))
+        {
             return Err("the proxy starts with http://, https:// or socks5://".into());
         }
-        if [&y.po_token, &y.visitor_data, &y.proxy].iter().any(|v| v.contains(char::is_whitespace) || v.len() > 4096) {
+        if [&y.po_token, &y.visitor_data, &y.proxy]
+            .iter()
+            .any(|v| v.contains(char::is_whitespace) || v.len() > 4096)
+        {
             return Err("a youtube setting holds spaces or is too long".into());
         }
         if y.cookies.len() > 1 << 20 {
             return Err("the cookies are 1 MB at most".into());
-        }
-        if let Some(bad) = self.ntp.iter().find(|s| !crate::ntp::valid(s)) {
-            let _ = bad;
-            return Err("invalid ntp server name".into());
         }
         for d in [&self.recordings_dir, &self.clips_dir] {
             if !d.is_empty() && !Path::new(d).is_absolute() {
@@ -221,10 +204,18 @@ impl ServerConfig {
     }
 
     pub fn recordings_dir(&self, data_dir: &Path) -> PathBuf {
-        if self.recordings_dir.is_empty() { data_dir.join("loops") } else { PathBuf::from(&self.recordings_dir) }
+        if self.recordings_dir.is_empty() {
+            data_dir.join("loops")
+        } else {
+            PathBuf::from(&self.recordings_dir)
+        }
     }
 
     pub fn clips_dir(&self, data_dir: &Path) -> PathBuf {
-        if self.clips_dir.is_empty() { data_dir.join("clips") } else { PathBuf::from(&self.clips_dir) }
+        if self.clips_dir.is_empty() {
+            data_dir.join("clips")
+        } else {
+            PathBuf::from(&self.clips_dir)
+        }
     }
 }

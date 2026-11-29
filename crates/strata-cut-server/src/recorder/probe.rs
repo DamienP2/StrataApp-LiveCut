@@ -32,7 +32,10 @@ pub fn describe(text: &str) -> Described {
     let mut d = Described::default();
     for line in text.lines() {
         let l = line.trim();
-        if let Some(rest) = l.strip_prefix("service_name").and_then(|r| r.trim_start().strip_prefix(':')) {
+        if let Some(rest) = l
+            .strip_prefix("service_name")
+            .and_then(|r| r.trim_start().strip_prefix(':'))
+        {
             let name = rest.trim().to_string();
             if !name.is_empty() && !d.services.contains(&name) {
                 d.services.push(name);
@@ -46,7 +49,10 @@ pub fn describe(text: &str) -> Described {
                 continue;
             }
             d.codec = v.split([' ', ',']).next().unwrap_or("").to_string();
-            d.interlaced = v.contains("top first") || v.contains("bottom first") || v.contains("top coded first") || v.contains("bottom coded first");
+            d.interlaced = v.contains("top first")
+                || v.contains("bottom first")
+                || v.contains("top coded first")
+                || v.contains("bottom coded first");
             for part in v.split(", ") {
                 let first = part.split_whitespace().next().unwrap_or("");
                 if let Some((w, h)) = first.split_once('x') {
@@ -56,7 +62,10 @@ pub fn describe(text: &str) -> Described {
                         }
                     }
                 }
-                if let Some(f) = part.strip_suffix(" fps").and_then(|f| f.trim().parse::<f64>().ok()) {
+                if let Some(f) = part
+                    .strip_suffix(" fps")
+                    .and_then(|f| f.trim().parse::<f64>().ok())
+                {
                     d.fps = f;
                 }
             }
@@ -89,23 +98,31 @@ pub async fn probe(m: &Manager, mut c: RecorderConfig) -> Result<Value, String> 
             c.cookies.clear();
         }
     }
-    if c.protocol == Protocol::Decklink {
-        return Err("a card's input has its own preview".into());
-    }
     if c.protocol == Protocol::Page {
         return Err("a web page is chosen in the Streamer and the Extraction".into());
     }
-    // An NDI source: a picture of what it sends now, and its format.
-    if c.protocol == Protocol::Ndi {
-        if c.url.trim().is_empty() {
-            return Err("choose the ndi source".into());
+    // A source of the Core: a picture of what it shows now (MXL), and its format.
+    if c.protocol == Protocol::Core {
+        let key = c.url.trim().to_string();
+        if key.is_empty() {
+            return Err("choose the source of the core".into());
         }
         let _one = TRIES.acquire().await.map_err(|e| e.to_string())?;
-        let (jpeg, f) = super::ndi::preview(&m.ffmpeg, c.url.trim(), &c.host).await?;
+        let k = key.clone();
+        let source = tokio::task::spawn_blocking(move || crate::core::core().source(&k))
+            .await
+            .map_err(|e| e.to_string())??;
+        let (jpeg, format) = super::core_in::preview(&key).await?;
+        let v = crate::core::mxl().and_then(|m| {
+            source
+                .video
+                .as_deref()
+                .and_then(|n| m.video_of(crate::core::flow_of(n)))
+        });
         return Ok(json!({
             "still": format!("data:image/jpeg;base64,{}", base64::engine::general_purpose::STANDARD.encode(&jpeg)),
-            "video": { "codec": "ndi", "width": f.width, "height": f.height, "fps": f.fps_n as f64 / f.fps_d.max(1) as f64 * if f.interlaced { 2.0 } else { 1.0 }, "interlaced": f.interlaced },
-            "audio": if f.silent { 0 } else { f.channels.div_ceil(2).max(1) },
+            "video": v.map(|v| json!({ "codec": format, "width": v.width, "height": v.height, "fps": v.rate.0 as f64 / v.rate.1.max(1) as f64 * if v.interlaced { 2.0 } else { 1.0 }, "interlaced": v.interlaced })),
+            "audio": source.audio.len(),
             "epg": false,
             "services": [],
             "variants": [],
@@ -115,12 +132,20 @@ pub async fn probe(m: &Manager, mut c: RecorderConfig) -> Result<Value, String> 
         return Err("listener".into());
     }
     // Only what makes the source matters here.
-    let named = RecorderConfig { name: "x".into(), loop_hours: 1, bitrate: c.bitrate.clamp(0.1, 2000.0), ..c.clone() };
+    let named = RecorderConfig {
+        name: "x".into(),
+        loop_hours: 1,
+        bitrate: c.bitrate.clamp(0.1, 2000.0),
+        ..c.clone()
+    };
     named.validate()?;
     let _one = TRIES.acquire().await.map_err(|e| e.to_string())?;
     // The cookies are written for yt-dlp under a name of their own, removed after.
     let id = format!("probe-{}", uuid::Uuid::new_v4().simple());
-    let c = RecorderConfig { id: id.clone(), ..c };
+    let c = RecorderConfig {
+        id: id.clone(),
+        ..c
+    };
     let out = run(m, &c).await;
     let _ = std::fs::remove_file(m.data_dir().join("cookies").join(format!("{id}.txt")));
     out
@@ -129,20 +154,44 @@ pub async fn probe(m: &Manager, mut c: RecorderConfig) -> Result<Value, String> 
 async fn run(m: &Manager, c: &RecorderConfig) -> Result<Value, String> {
     let mut feeder = None;
     let input = if c.protocol == Protocol::Web {
-        let source = tokio::time::timeout(Duration::from_secs(40), web::resolve(m.data_dir(), c)).await.map_err(|_| "web: the page does not answer".to_string())??;
+        let source = tokio::time::timeout(Duration::from_secs(40), web::resolve(m.data_dir(), c))
+            .await
+            .map_err(|_| "web: the page does not answer".to_string())??;
         if matches!(source, web::Source::Piped) {
-            feeder = Some(web::pipe_command(m.data_dir(), c).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true).spawn().map_err(|e| format!("web: cannot start yt-dlp: {e}"))?);
+            feeder = Some(
+                web::pipe_command(m.data_dir(), c)
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::null())
+                    .kill_on_drop(true)
+                    .spawn()
+                    .map_err(|e| format!("web: cannot start yt-dlp: {e}"))?,
+            );
         }
         web::input_args(&source)
     } else if c.protocol == Protocol::Pattern {
-        feeder = Some(super::pattern::command(&m.ffmpeg, m.data_dir(), c).stderr(Stdio::null()).spawn().map_err(|e| format!("pattern: cannot start ffmpeg: {e}"))?);
+        feeder = Some(
+            super::pattern::command(&m.ffmpeg, m.data_dir(), c)
+                .stderr(Stdio::null())
+                .spawn()
+                .map_err(|e| format!("pattern: cannot start ffmpeg: {e}"))?,
+        );
         super::run::input_args(c)
     } else {
         super::run::input_args(c)
     };
-    // HLS: the qualities offered, and the one chosen (its picture, its streams).
-    let (variants, program) = if c.protocol == Protocol::Hls { super::hls::choose(&c.url, &c.variant).await } else { (Vec::new(), None) };
-    let mut args: Vec<String> = ["-hide_banner", "-nostats", "-loglevel", "info", "-analyzeduration", "3000000", "-probesize", "8000000"].map(String::from).to_vec();
+    let (variants, program): (Vec<Value>, Option<usize>) = (Vec::new(), None);
+    let mut args: Vec<String> = [
+        "-hide_banner",
+        "-nostats",
+        "-loglevel",
+        "info",
+        "-analyzeduration",
+        "3000000",
+        "-probesize",
+        "8000000",
+    ]
+    .map(String::from)
+    .to_vec();
     args.extend(input);
     // One picture: deinterlaced, 640 wide.
     let video = program.map_or("0:v:0?".to_string(), |p| format!("0:p:{p}:v:0?"));
@@ -150,9 +199,29 @@ async fn run(m: &Manager, c: &RecorderConfig) -> Result<Value, String> {
     if c.protocol == Protocol::Pattern {
         args.extend(["-ss", "0.5"].map(String::from));
     }
-    args.extend(["-map", video.as_str(), "-frames:v", "1", "-vf", "yadif=deint=interlaced,scale=640:-2", "-q:v", "4", "-f", "image2", "-c:v", "mjpeg", "pipe:1"].map(String::from));
+    args.extend(
+        [
+            "-map",
+            video.as_str(),
+            "-frames:v",
+            "1",
+            "-vf",
+            "yadif=deint=interlaced,scale=640:-2",
+            "-q:v",
+            "4",
+            "-f",
+            "image2",
+            "-c:v",
+            "mjpeg",
+            "pipe:1",
+        ]
+        .map(String::from),
+    );
     let mut cmd = Command::new(&m.ffmpeg);
-    cmd.args(&args).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+    cmd.args(&args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
     let mut pipe = None;
     match feeder.as_mut().and_then(|f| f.stdout.take()) {
         Some(o) => {
@@ -163,7 +232,9 @@ async fn run(m: &Manager, c: &RecorderConfig) -> Result<Value, String> {
             cmd.stdin(Stdio::null());
         }
     }
-    let mut child = cmd.spawn().map_err(|e| format!("cannot start FFmpeg: {e}"))?;
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("cannot start FFmpeg: {e}"))?;
     if let (Some(mut from), Some(mut to)) = (pipe, child.stdin.take()) {
         tokio::spawn(async move {
             let _ = tokio::io::copy(&mut from, &mut to).await;
@@ -176,28 +247,41 @@ async fn run(m: &Manager, c: &RecorderConfig) -> Result<Value, String> {
         let _ = tokio::join!(stdout.read_to_end(&mut jpeg), stderr.read_to_end(&mut text));
         child.wait().await
     };
-    let timed_out = tokio::time::timeout(Duration::from_secs(15), read).await.is_err();
+    let timed_out = tokio::time::timeout(Duration::from_secs(15), read)
+        .await
+        .is_err();
     drop(feeder);
     let text = String::from_utf8_lossy(&text).into_owned();
-    let mut d = describe(&program.map_or_else(|| text.clone(), |p| super::hls::program_text(&text, p)));
-    // FFmpeg had not measured that stream's picture: as its playlist announces it.
-    if let Some(v) = program.and_then(|p| variants.get(p)).filter(|v| d.width == 0 && v.height > 0) {
-        (d.width, d.height) = (v.width, v.height);
-        if d.fps == 0.0 {
-            d.fps = v.fps;
-        }
-    }
+    let d = describe(&text);
     if d.codec.is_empty() && d.audio == 0 {
         let why = super::run::best_line(&text.lines().map(str::to_string).collect::<Vec<_>>());
         // Nothing came (FFmpeg only says its input could not be read): said plainly.
-        let silent = ["Input/output error", "timed out", "Error opening input", "Connection timed out", "End of file"].iter().any(|k| why.contains(k));
-        let why = if timed_out || silent { String::new() } else { why };
-        // HLS: what its server answered, said plainly.
-        let hls = if c.protocol == Protocol::Hls { super::run::hls_reason(&text) } else { String::new() };
-        let why = if hls.is_empty() { why } else { hls };
-        return Err(if why.is_empty() { "nothing received from this source".into() } else { why });
+        let silent = [
+            "Input/output error",
+            "timed out",
+            "Error opening input",
+            "Connection timed out",
+            "End of file",
+        ]
+        .iter()
+        .any(|k| why.contains(k));
+        let why = if timed_out || silent {
+            String::new()
+        } else {
+            why
+        };
+        return Err(if why.is_empty() {
+            "nothing received from this source".into()
+        } else {
+            why
+        });
     }
-    let still = (jpeg.len() > 100).then(|| format!("data:image/jpeg;base64,{}", base64::engine::general_purpose::STANDARD.encode(&jpeg)));
+    let still = (jpeg.len() > 100).then(|| {
+        format!(
+            "data:image/jpeg;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(&jpeg)
+        )
+    });
     Ok(json!({
         "still": still,
         "video": (!d.codec.is_empty()).then(|| json!({ "codec": d.codec, "width": d.width, "height": d.height, "fps": d.fps, "interlaced": d.interlaced })),
@@ -216,8 +300,24 @@ mod tests {
     fn described() {
         let text = "Input #0, mpegts, from 'udp://239.1.1.1:5000':\n  Duration: N/A, start: 1.4, bitrate: N/A\n  Program 1 \n    Metadata:\n      service_name    : France 2\n      service_provider: FTV\n  Stream #0:0[0x100]: Video: h264 (High) ([27][0][0][0] / 0x001B), yuv420p(tv, bt709, top first), 1920x1080 [SAR 1:1 DAR 16:9], 25 fps, 50 tbr, 90k tbn\n  Stream #0:1[0x101](fra): Audio: mp2 ([3][0][0][0] / 0x0003), 48000 Hz, stereo, fltp, 192 kb/s\n  Stream #0:2[0x102](qad): Audio: aac_latm, 48000 Hz, stereo, fltp\n  Stream #0:3[0x12]: Data: epg\n";
         let d = describe(text);
-        assert_eq!(d, Described { codec: "h264".into(), width: 1920, height: 1080, fps: 25.0, interlaced: true, audio: 2, epg: true, services: vec!["France 2".into()] });
-        let p = describe("  Stream #0:0: Video: hevc (Main), yuv420p(tv), 1280x720, 50 fps, 50 tbr\n");
-        assert_eq!((p.codec.as_str(), p.width, p.fps, p.interlaced, p.audio), ("hevc", 1280, 50.0, false, 0));
+        assert_eq!(
+            d,
+            Described {
+                codec: "h264".into(),
+                width: 1920,
+                height: 1080,
+                fps: 25.0,
+                interlaced: true,
+                audio: 2,
+                epg: true,
+                services: vec!["France 2".into()]
+            }
+        );
+        let p =
+            describe("  Stream #0:0: Video: hevc (Main), yuv420p(tv), 1280x720, 50 fps, 50 tbr\n");
+        assert_eq!(
+            (p.codec.as_str(), p.width, p.fps, p.interlaced, p.audio),
+            ("hevc", 1280, 50.0, false, 0)
+        );
     }
 }

@@ -16,14 +16,17 @@ struct WebApp;
 static GZ: &[(&str, &[u8])] = include!(concat!(env!("OUT_DIR"), "/web_gz.rs"));
 
 fn accepts_gzip(headers: &HeaderMap) -> bool {
-    headers.get(header::ACCEPT_ENCODING).and_then(|v| v.to_str().ok()).is_some_and(|v| {
-        v.split(',').any(|p| {
-            let mut it = p.split(';');
-            let name = it.next().unwrap_or("").trim();
-            let q0 = it.any(|q| q.trim().replace(' ', "") == "q=0");
-            (name == "gzip" || name == "*") && !q0
+    headers
+        .get(header::ACCEPT_ENCODING)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| {
+            v.split(',').any(|p| {
+                let mut it = p.split(';');
+                let name = it.next().unwrap_or("").trim();
+                let q0 = it.any(|q| q.trim().replace(' ', "") == "q=0");
+                (name == "gzip" || name == "*") && !q0
+            })
         })
-    })
 }
 
 pub async fn embedded(uri: Uri, headers: HeaderMap) -> Response {
@@ -46,18 +49,27 @@ pub async fn embedded(uri: Uri, headers: HeaderMap) -> Response {
         },
     };
     let mime = file.metadata.mimetype().to_string();
-    let cache = if path.starts_with("static/") { "public, max-age=31536000, immutable" } else { "no-cache" };
+    let cache = if path.starts_with("static/") {
+        "public, max-age=31536000, immutable"
+    } else {
+        "no-cache"
+    };
     let gz = GZ.iter().find(|(p, _)| *p == path).map(|(_, d)| *d);
     let mut res = match gz {
         Some(d) if accepts_gzip(&headers) => {
             let mut r = Response::new(Body::from(d));
-            r.headers_mut().insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+            r.headers_mut()
+                .insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
             r
         }
         _ => Response::new(Body::from(file.data.into_owned())),
     };
     let h = res.headers_mut();
-    h.insert(header::CONTENT_TYPE, HeaderValue::from_str(&mime).unwrap_or(HeaderValue::from_static("application/octet-stream")));
+    h.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_str(&mime)
+            .unwrap_or(HeaderValue::from_static("application/octet-stream")),
+    );
     h.insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));
     h.insert(header::VARY, HeaderValue::from_static("accept-encoding"));
     res
@@ -67,14 +79,29 @@ pub async fn embedded(uri: Uri, headers: HeaderMap) -> Response {
 pub async fn compress(req: Request, next: Next) -> Response {
     let gzip = accepts_gzip(req.headers());
     let res = next.run(req).await;
-    if !gzip || res.status() != StatusCode::OK || res.headers().contains_key(header::CONTENT_ENCODING) {
+    if !gzip
+        || res.status() != StatusCode::OK
+        || res.headers().contains_key(header::CONTENT_ENCODING)
+    {
         return res;
     }
-    let ct = res.headers().get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("");
-    if !(ct.starts_with("application/json") || ct.starts_with("text/") || ct.contains("svg") || ct.contains("xml")) {
+    let ct = res
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    if !(ct.starts_with("application/json")
+        || ct.starts_with("text/")
+        || ct.contains("svg")
+        || ct.contains("xml"))
+    {
         return res;
     }
-    let len = res.headers().get(header::CONTENT_LENGTH).and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<usize>().ok());
+    let len = res
+        .headers()
+        .get(header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse::<usize>().ok());
     if matches!(len, Some(n) if !(1024..=64 << 20).contains(&n)) || len.is_none() {
         return res;
     }
@@ -88,9 +115,17 @@ pub async fn compress(req: Request, next: Next) -> Response {
         let _ = gz.write_all(&bytes);
         gz.finish().unwrap_or_default()
     };
-    let out = if level == 1 { tokio::task::spawn_blocking(work).await.unwrap_or_default() } else { work() };
-    parts.headers.insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
-    parts.headers.insert(header::VARY, HeaderValue::from_static("accept-encoding"));
+    let out = if level == 1 {
+        tokio::task::spawn_blocking(work).await.unwrap_or_default()
+    } else {
+        work()
+    };
+    parts
+        .headers
+        .insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+    parts
+        .headers
+        .insert(header::VARY, HeaderValue::from_static("accept-encoding"));
     parts.headers.remove(header::CONTENT_LENGTH);
     Response::from_parts(parts, Body::from(out))
 }

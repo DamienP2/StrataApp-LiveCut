@@ -25,92 +25,133 @@ use crate::{
 pub fn routes() -> Router<Shared> {
     Router::new()
         .route("/api/recorders", get(list).post(create))
-        .route("/api/decklink", get(decklink))
-        .route("/api/ndi", get(ndi))
-        .route("/api/system/hardware", get(hardware))
-        .route("/api/system/hardware/name", axum::routing::put(hardware_name))
-        .route("/api/system/hardware/search", axum::routing::post(hardware_search))
-        .route("/api/system/hardware/forget", axum::routing::post(hardware_forget))
-        .route("/api/decklink/{n}/preview.jpg", get(decklink_preview))
-        .route("/api/recorders/{id}", axum::routing::put(update).delete(delete))
+        .route("/api/core/sources", get(core_sources))
+        .route("/api/core/preview.jpg", get(core_preview))
+        .route(
+            "/api/recorders/{id}",
+            axum::routing::put(update).delete(delete),
+        )
         .route("/api/recorders/probe", post(probe))
         .route("/api/recorders/{id}/recording", post(set_recording))
         .route("/api/recorders/{id}/demand", post(demand))
         .route("/api/recorders/order", axum::routing::put(reorder))
         .route("/api/recorders/{id}/clear", post(clear))
-        .route("/api/recorders/{id}/logo", get(logo_get).put(logo_put).delete(logo_delete).layer(axum::extract::DefaultBodyLimit::max(super::logo::MAX + 4096)))
+        .route(
+            "/api/recorders/{id}/logo",
+            get(logo_get).put(logo_put).delete(logo_delete).layer(
+                axum::extract::DefaultBodyLimit::max(super::logo::MAX + 4096),
+            ),
+        )
         .route("/api/recorders/{id}/logo/url", post(logo_url))
         .route("/api/schedules", get(schedules).post(put_slot))
         .route("/api/schedules/occurrences", get(occurrences))
-        .route("/api/schedules/{id}", axum::routing::put(put_slot_id).delete(delete_slot))
+        .route(
+            "/api/schedules/{id}",
+            axum::routing::put(put_slot_id).delete(delete_slot),
+        )
         .route("/api/recorders/{id}/thumb.jpg", get(thumb))
         .route("/api/recorders/{id}/media", get(media))
         .route("/api/recorders/{id}/coverage", get(coverage))
         .route("/api/recorders/{id}/frame.jpg", get(frame))
         .route("/api/recorders/{id}/wave", get(wave))
         .route("/api/recorders/{id}/epg", get(epg))
-        .route("/api/recorders/{id}/runs/{run}/{track}/{file}", get(fragment))
+        .route(
+            "/api/recorders/{id}/runs/{run}/{track}/{file}",
+            get(fragment),
+        )
         .route("/api/storage", get(storage))
 }
 
 /// Sees the sources' pictures and what was recorded: from Extraction, the Régie or the Streamer.
 fn sees(me: &crate::auth::User, id: &str) -> bool {
-    (me.can("cut.view") || me.can("control.access") || me.can("stream.access")) && crate::groups::sees_source(me, id)
+    (me.can("cut.view") || me.can("control.access") || me.can("stream.access"))
+        && crate::groups::sees_source(me, id)
 }
 
-/// DeckLink cards: what the server has (GStreamer's module, Blackmagic's driver) and the cards seen.
-async fn decklink(State(s): State<Shared>, CurrentUser(_): CurrentUser) -> Json<Value> {
-    Json(super::decklink::status(&s.recorders).await)
-}
-
-#[derive(Deserialize)]
-struct NdiQuery {
-    /// Addresses to ask too (comma separated).
-    #[serde(default)]
-    host: String,
-}
-
-/// NDI: whether its library is installed, and the sources found on the network now.
-async fn ndi(CurrentUser(me): CurrentUser, Query(q): Query<NdiQuery>) -> ApiResult<Json<Value>> {
+/// The Core's sources a recorder may record (Système › Sources): their key, name, kind, and
+/// whether the Core gives the stream as it was sent (recorded as it is) or its pictures in MXL.
+async fn core_sources(CurrentUser(me): CurrentUser) -> ApiResult<Json<Value>> {
     require(me.is_admin())?;
-    let host = q.host.split(',').map(str::trim).filter(|h| h.parse::<std::net::Ipv4Addr>().is_ok()).collect::<Vec<_>>().join(",");
-    let found = tokio::task::spawn_blocking(move || {
-        let installed = super::ndi::installed();
-        let sources = if installed { super::ndi::sources(&host, std::time::Duration::from_millis(1800)).unwrap_or_default() } else { Vec::new() };
-        json!({ "installed": installed, "version": super::ndi::version(), "sources": sources })
+    let v = tokio::task::spawn_blocking(|| {
+        let core = crate::core::core();
+        match core.sources() {
+            Ok(list) => {
+                let relays: Vec<String> = core.shared().ok().and_then(|v| v["streams"]["inputs"].as_array().cloned()).unwrap_or_default().iter().filter(|i| i["relay"].is_string()).filter_map(|i| i["id"].as_str().map(|id| format!("stream-in/{id}"))).collect();
+                let sources: Vec<Value> = list
+                    .sources
+                    .iter()
+                    .filter(|s| s.video.is_some())
+                    .map(|s| json!({"key": s.key, "label": s.label, "kind": s.kind, "way": s.way, "onDemand": s.on_demand, "audio": s.audio.len(), "relay": relays.contains(&s.key)}))
+                    .collect();
+                json!({ "reachable": true, "mxl": list.mxl.is_some(), "sources": sources })
+            }
+            Err(e) => json!({ "reachable": false, "error": e, "sources": [] }),
+        }
     })
     .await
     .map_err(internal)?;
-    Ok(Json(found))
+    Ok(Json(v))
 }
 
 #[derive(Deserialize)]
-struct CardName {
+struct KeyQuery {
     key: String,
-    name: String,
 }
 
-/// Système › Matériel: a name given to a card, to tell it from the others.
-async fn hardware_name(State(s): State<Shared>, CurrentUser(me): CurrentUser, Json(b): Json<CardName>) -> ApiResult<StatusCode> {
+/// A still of what a source of the Core shows, for the recorder's form (its format in
+/// `X-Format`); nothing: 204.
+async fn core_preview(
+    CurrentUser(me): CurrentUser,
+    Query(q): Query<KeyQuery>,
+) -> ApiResult<Response> {
     require(me.is_admin())?;
-    super::decklink::set_name(s.recorders.data_dir(), &b.key, &b.name).await.map_err(bad)?;
-    Ok(StatusCode::NO_CONTENT)
+    let no_store = [(header::CACHE_CONTROL, "no-store")];
+    Ok(match super::core_in::preview(&q.key).await {
+        Ok((jpeg, format)) => (
+            no_store,
+            [(header::CONTENT_TYPE, "image/jpeg")],
+            [("x-format", format)],
+            jpeg,
+        )
+            .into_response(),
+        Err(_) => (StatusCode::NO_CONTENT, no_store).into_response(),
+    })
 }
 
-/// A recorder's logo (an SVG is shown as an image only: no script of its own runs).
-async fn logo_get(State(s): State<Shared>, CurrentUser(_): CurrentUser, UrlPath(id): UrlPath<String>) -> ApiResult<Response> {
+/// A recorder's logo (an SVG is shown as an image only/// A recorder's logo (an SVG is shown as an image only: no script of its own runs).
+async fn logo_get(
+    State(s): State<Shared>,
+    CurrentUser(_): CurrentUser,
+    UrlPath(id): UrlPath<String>,
+) -> ApiResult<Response> {
     s.recorders.get(&id).ok_or_else(|| not_found("recorder"))?;
-    let (path, mime) = super::logo::find(s.recorders.data_dir(), &id).ok_or_else(|| not_found("logo"))?;
-    let bytes = tokio::fs::read(&path).await.map_err(|_| not_found("logo"))?;
+    let (path, mime) =
+        super::logo::find(s.recorders.data_dir(), &id).ok_or_else(|| not_found("logo"))?;
+    let bytes = tokio::fs::read(&path)
+        .await
+        .map_err(|_| not_found("logo"))?;
     Ok((
-        [(header::CONTENT_TYPE, mime), (header::CACHE_CONTROL, "private, max-age=86400"), (header::X_CONTENT_TYPE_OPTIONS, "nosniff"), (header::CONTENT_SECURITY_POLICY, "default-src 'none'; style-src 'unsafe-inline'; sandbox")],
+        [
+            (header::CONTENT_TYPE, mime),
+            (header::CACHE_CONTROL, "private, max-age=86400"),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            (
+                header::CONTENT_SECURITY_POLICY,
+                "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+            ),
+        ],
         bytes,
     )
         .into_response())
 }
 
 /// A logo sent by the browser (the image itself as the body).
-async fn logo_put(State(s): State<Shared>, CurrentUser(me): CurrentUser, UrlPath(id): UrlPath<String>, body: axum::body::Bytes) -> ApiResult<StatusCode> {
+async fn logo_put(
+    State(s): State<Shared>,
+    CurrentUser(me): CurrentUser,
+    UrlPath(id): UrlPath<String>,
+    body: axum::body::Bytes,
+) -> ApiResult<StatusCode> {
     require(me.is_admin())?;
     s.recorders.get(&id).ok_or_else(|| not_found("recorder"))?;
     super::logo::save(s.recorders.data_dir(), &id, &body).map_err(bad)?;
@@ -124,78 +165,32 @@ struct LogoUrl {
 }
 
 /// A logo fetched from an address.
-async fn logo_url(State(s): State<Shared>, CurrentUser(me): CurrentUser, UrlPath(id): UrlPath<String>, Json(b): Json<LogoUrl>) -> ApiResult<StatusCode> {
+async fn logo_url(
+    State(s): State<Shared>,
+    CurrentUser(me): CurrentUser,
+    UrlPath(id): UrlPath<String>,
+    Json(b): Json<LogoUrl>,
+) -> ApiResult<StatusCode> {
     require(me.is_admin())?;
     s.recorders.get(&id).ok_or_else(|| not_found("recorder"))?;
-    let bytes = tokio::task::spawn_blocking(move || super::logo::fetch(&b.url)).await.map_err(internal)?.map_err(bad)?;
+    let bytes = tokio::task::spawn_blocking(move || super::logo::fetch(&b.url))
+        .await
+        .map_err(internal)?
+        .map_err(bad)?;
     super::logo::save(s.recorders.data_dir(), &id, &bytes).map_err(bad)?;
     s.recorders.list_changed();
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn logo_delete(State(s): State<Shared>, CurrentUser(me): CurrentUser, UrlPath(id): UrlPath<String>) -> ApiResult<StatusCode> {
+async fn logo_delete(
+    State(s): State<Shared>,
+    CurrentUser(me): CurrentUser,
+    UrlPath(id): UrlPath<String>,
+) -> ApiResult<StatusCode> {
     require(me.is_admin())?;
     s.recorders.get(&id).ok_or_else(|| not_found("recorder"))?;
     super::logo::remove(s.recorders.data_dir(), &id);
     s.recorders.list_changed();
-    Ok(StatusCode::NO_CONTENT)
-}
-
-#[derive(Deserialize)]
-struct PreviewQuery {
-    #[serde(default)]
-    connection: Option<String>,
-    #[serde(default)]
-    mode: Option<String>,
-}
-
-/// A still of what a card's input receives, for the recorder's form (its format in `X-Format`).
-/// An input a recorder captures gives that recorder's still; no picture: 204.
-async fn decklink_preview(State(s): State<Shared>, CurrentUser(me): CurrentUser, UrlPath(n): UrlPath<u32>, Query(q): Query<PreviewQuery>) -> ApiResult<Response> {
-    require(me.is_admin())?;
-    use super::decklink::{CONNECTIONS, MODES};
-    let connection = q.connection.filter(|c| CONNECTIONS.contains(&c.as_str())).unwrap_or_else(|| "auto".into());
-    let mode = q.mode.filter(|m| MODES.contains(&m.as_str())).unwrap_or_else(|| "auto".into());
-    let no_store = [(header::CACHE_CONTROL, "no-store")];
-    // Captured by a recorder: the card cannot be opened twice, its recorder's still says it.
-    if let Some(r) = s.recorders.recs().into_iter().find(|r| {
-        let c = r.config();
-        c.protocol == super::Protocol::Decklink && c.device == n && matches!(r.status.lock().unwrap().state, super::State::Recording | super::State::Nosignal | super::State::Starting)
-    }) {
-        let format = r.status.lock().unwrap().media.as_ref().map(|m| super::decklink::mode_of(m.width, m.height, m.interlaced, m.fps_num, m.fps_den)).unwrap_or_default();
-        let thumb = r.dir.lock().unwrap().join("thumb.jpg");
-        return Ok(match tokio::fs::read(&thumb).await {
-            Ok(b) => (no_store, [(header::CONTENT_TYPE, "image/jpeg")], [("x-format", format)], b).into_response(),
-            Err(_) => (StatusCode::NO_CONTENT, no_store).into_response(),
-        });
-    }
-    Ok(match super::decklink::preview(&s.recorders.ffmpeg, n, &connection, &mode).await {
-        Some((jpeg, format)) => (no_store, [(header::CONTENT_TYPE, "image/jpeg")], [("x-format", format)], jpeg).into_response(),
-        None => (StatusCode::NO_CONTENT, no_store).into_response(),
-    })
-}
-
-/// Système › Matériel: the capture cards and their inputs.
-async fn hardware(State(s): State<Shared>, CurrentUser(me): CurrentUser) -> ApiResult<Json<Value>> {
-    require(me.is_admin())?;
-    Ok(Json(super::decklink::hardware(&s.recorders, false).await))
-}
-
-/// Système › Matériel: looks for new cards (the search is made only when asked).
-async fn hardware_search(State(s): State<Shared>, CurrentUser(me): CurrentUser) -> ApiResult<Json<Value>> {
-    require(me.is_admin())?;
-    Ok(Json(super::decklink::hardware(&s.recorders, true).await))
-}
-
-#[derive(Deserialize)]
-struct CardKey {
-    key: String,
-}
-
-/// Système › Matériel: forgets a card adopted that is not there any more.
-async fn hardware_forget(State(s): State<Shared>, CurrentUser(me): CurrentUser, Json(b): Json<CardKey>) -> ApiResult<StatusCode> {
-    require(me.is_admin())?;
-    super::decklink::forget(s.recorders.data_dir(), &b.key).await.map_err(bad)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -210,13 +205,28 @@ struct CopyOf {
 }
 
 /// `?copyOf=<id>`: a duplicate, which keeps the original's passphrase (never sent to clients).
-async fn create(State(s): State<Shared>, CurrentUser(me): CurrentUser, Query(q): Query<CopyOf>, Json(mut c): Json<RecorderConfig>) -> ApiResult<Json<Value>> {
+async fn create(
+    State(s): State<Shared>,
+    CurrentUser(me): CurrentUser,
+    Query(q): Query<CopyOf>,
+    Json(mut c): Json<RecorderConfig>,
+) -> ApiResult<Json<Value>> {
     require(me.is_admin())?;
     if c.passphrase == super::MASKED {
-        c.passphrase = q.copy_of.as_ref().and_then(|id| s.recorders.get(id)).map(|r| r.config().passphrase).unwrap_or_default();
+        c.passphrase = q
+            .copy_of
+            .as_ref()
+            .and_then(|id| s.recorders.get(id))
+            .map(|r| r.config().passphrase)
+            .unwrap_or_default();
     }
     if c.cookies == super::MASKED {
-        c.cookies = q.copy_of.as_ref().and_then(|id| s.recorders.get(id)).map(|r| r.config().cookies).unwrap_or_default();
+        c.cookies = q
+            .copy_of
+            .as_ref()
+            .and_then(|id| s.recorders.get(id))
+            .map(|r| r.config().cookies)
+            .unwrap_or_default();
     }
     // Recording at once: is there room for it?
     if c.enabled {
@@ -226,12 +236,24 @@ async fn create(State(s): State<Shared>, CurrentUser(me): CurrentUser, Query(q):
 }
 
 /// The recorder's window: a source tried before its recorder is made (a still, what it carries).
-async fn probe(State(s): State<Shared>, CurrentUser(me): CurrentUser, Json(c): Json<RecorderConfig>) -> ApiResult<Json<Value>> {
+async fn probe(
+    State(s): State<Shared>,
+    CurrentUser(me): CurrentUser,
+    Json(c): Json<RecorderConfig>,
+) -> ApiResult<Json<Value>> {
     require(me.is_admin())?;
-    super::probe::probe(&s.recorders, c).await.map(Json).map_err(bad)
+    super::probe::probe(&s.recorders, c)
+        .await
+        .map(Json)
+        .map_err(bad)
 }
 
-async fn update(State(s): State<Shared>, CurrentUser(me): CurrentUser, UrlPath(id): UrlPath<String>, Json(c): Json<RecorderConfig>) -> ApiResult<Json<Value>> {
+async fn update(
+    State(s): State<Shared>,
+    CurrentUser(me): CurrentUser,
+    UrlPath(id): UrlPath<String>,
+    Json(c): Json<RecorderConfig>,
+) -> ApiResult<Json<Value>> {
     require(me.is_admin())?;
     let rec = s.recorders.get(&id).ok_or_else(|| not_found("recorder"))?;
     guard_start(&s, &rec, &c)?;
@@ -254,7 +276,11 @@ fn guard_start(s: &Shared, rec: &super::Rec, new: &RecorderConfig) -> ApiResult<
     Ok(())
 }
 
-async fn delete(State(s): State<Shared>, CurrentUser(me): CurrentUser, UrlPath(id): UrlPath<String>) -> ApiResult<StatusCode> {
+async fn delete(
+    State(s): State<Shared>,
+    CurrentUser(me): CurrentUser,
+    UrlPath(id): UrlPath<String>,
+) -> ApiResult<StatusCode> {
     require(me.is_admin())?;
     s.recorders.get(&id).ok_or_else(|| not_found("recorder"))?;
     // Its lives first: they would go on sending nothing until their input timed out.
@@ -275,25 +301,40 @@ struct Recording {
 }
 
 /// The Streamer shows a test pattern (asked again every 10 s while it does).
-async fn demand(State(s): State<Shared>, CurrentUser(me): CurrentUser, UrlPath(id): UrlPath<String>) -> ApiResult<StatusCode> {
+async fn demand(
+    State(s): State<Shared>,
+    CurrentUser(me): CurrentUser,
+    UrlPath(id): UrlPath<String>,
+) -> ApiResult<StatusCode> {
     require(me.can("stream.access") && crate::groups::sees_source(&me, &id))?;
     s.recorders.demand(&id).map_err(|_| not_found("recorder"))?;
     Ok(StatusCode::NO_CONTENT)
 }
 
 /// Système › Sources: the sources' order (everywhere they are listed).
-async fn reorder(State(s): State<Shared>, CurrentUser(me): CurrentUser, Json(ids): Json<Vec<String>>) -> ApiResult<StatusCode> {
+async fn reorder(
+    State(s): State<Shared>,
+    CurrentUser(me): CurrentUser,
+    Json(ids): Json<Vec<String>>,
+) -> ApiResult<StatusCode> {
     require(me.is_admin())?;
     s.recorders.reorder(&ids).map_err(bad)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
 /// Programmation: how a source is recorded (all the time, during its slots, not at all).
-async fn set_recording(State(s): State<Shared>, CurrentUser(me): CurrentUser, UrlPath(id): UrlPath<String>, Json(b): Json<Recording>) -> ApiResult<Json<Value>> {
+async fn set_recording(
+    State(s): State<Shared>,
+    CurrentUser(me): CurrentUser,
+    UrlPath(id): UrlPath<String>,
+    Json(b): Json<Recording>,
+) -> ApiResult<Json<Value>> {
     let rec = s.recorders.get(&id).ok_or_else(|| not_found("recorder"))?;
     require(crate::groups::sees_source(&me, &id))?;
     if rec.config().protocol == super::Protocol::Pattern {
-        return Err(bad("a test pattern is not recorded: it is made live in the Streamer"));
+        return Err(bad(
+            "a test pattern is not recorded: it is made live in the Streamer",
+        ));
     }
     let mut c = rec.config();
     // REC: who may start one. Stop: who may stop any, or this one if it pressed REC.
@@ -303,7 +344,11 @@ async fn set_recording(State(s): State<Shared>, CurrentUser(me): CurrentUser, Ur
             c.rec_by = me.id.clone();
         }
     } else {
-        require(me.can("control.rec.stop") || (me.can("control.rec.stop.own") && c.enabled && c.rec_by == me.id) || (!c.enabled && me.can("control.rec.start")))?;
+        require(
+            me.can("control.rec.stop")
+                || (me.can("control.rec.stop.own") && c.enabled && c.rec_by == me.id)
+                || (!c.enabled && me.can("control.rec.start")),
+        )?;
     }
     (c.enabled, c.slots_off) = match b.mode.as_str() {
         "continuous" => (true, false),
@@ -323,14 +368,23 @@ async fn set_recording(State(s): State<Shared>, CurrentUser(me): CurrentUser, Ur
 }
 
 /// The programmed slots, each with its next occurrence.
-async fn schedules(State(s): State<Shared>, CurrentUser(me): CurrentUser) -> ApiResult<Json<Value>> {
+async fn schedules(
+    State(s): State<Shared>,
+    CurrentUser(me): CurrentUser,
+) -> ApiResult<Json<Value>> {
     require(me.can("control.access"))?;
     let m = &s.recorders;
-    Ok(Json(json!({ "slots": m.schedules.json(&m.tz(), super::now_ms()), "timezone": m.tz().iana_name().unwrap_or("UTC") })))
+    Ok(Json(
+        json!({ "slots": m.schedules.json(&m.tz(), super::now_ms()), "timezone": m.tz().iana_name().unwrap_or("UTC") }),
+    ))
 }
 
 /// Every occurrence of the slots between two server times (the calendar).
-async fn occurrences(State(s): State<Shared>, CurrentUser(me): CurrentUser, Query(q): Query<Window>) -> ApiResult<Json<Value>> {
+async fn occurrences(
+    State(s): State<Shared>,
+    CurrentUser(me): CurrentUser,
+    Query(q): Query<Window>,
+) -> ApiResult<Json<Value>> {
     require(me.can("control.access"))?;
     let m = &s.recorders;
     let tz = m.tz();
@@ -350,7 +404,10 @@ async fn occurrences(State(s): State<Shared>, CurrentUser(me): CurrentUser, Quer
 /// Tells every client the programme changed.
 fn schedules_changed(s: &Shared) {
     let m = &s.recorders;
-    m.events.send(crate::state::Audience::All, json!({"type": "schedules", "slots": m.schedules.json(&m.tz(), super::now_ms())}));
+    m.events.send(
+        crate::state::Audience::All,
+        json!({"type": "schedules", "slots": m.schedules.json(&m.tz(), super::now_ms())}),
+    );
 }
 
 /// May this account change or delete this programmed recording: its own, or the others'.
@@ -358,11 +415,21 @@ fn may_change_slot(me: &crate::auth::User, by: &str) -> bool {
     me.can("control.slots.all") || (by == me.id && me.can("control.slots.own"))
 }
 
-async fn put_slot(State(s): State<Shared>, CurrentUser(me): CurrentUser, Json(mut slot): Json<super::schedule::Slot>) -> ApiResult<Json<Value>> {
+async fn put_slot(
+    State(s): State<Shared>,
+    CurrentUser(me): CurrentUser,
+    Json(mut slot): Json<super::schedule::Slot>,
+) -> ApiResult<Json<Value>> {
     require(me.can("control.slots.own") || me.can("control.slots.all"))?;
     require(crate::groups::sees_source(&me, &slot.recorder))?;
     // A new one is this account's; one already there keeps its author (and asks for the right).
-    match s.recorders.schedules.all().into_iter().find(|x| !slot.id.is_empty() && x.id == slot.id) {
+    match s
+        .recorders
+        .schedules
+        .all()
+        .into_iter()
+        .find(|x| !slot.id.is_empty() && x.id == slot.id)
+    {
         Some(old) => {
             require(may_change_slot(&me, &old.by))?;
             slot.by = old.by;
@@ -372,8 +439,19 @@ async fn put_slot(State(s): State<Shared>, CurrentUser(me): CurrentUser, Json(mu
     save_slot(&s, slot)
 }
 
-async fn put_slot_id(State(s): State<Shared>, CurrentUser(me): CurrentUser, UrlPath(id): UrlPath<String>, Json(mut slot): Json<super::schedule::Slot>) -> ApiResult<Json<Value>> {
-    let old = s.recorders.schedules.all().into_iter().find(|x| x.id == id).ok_or_else(|| not_found("slot"))?;
+async fn put_slot_id(
+    State(s): State<Shared>,
+    CurrentUser(me): CurrentUser,
+    UrlPath(id): UrlPath<String>,
+    Json(mut slot): Json<super::schedule::Slot>,
+) -> ApiResult<Json<Value>> {
+    let old = s
+        .recorders
+        .schedules
+        .all()
+        .into_iter()
+        .find(|x| x.id == id)
+        .ok_or_else(|| not_found("slot"))?;
     require(may_change_slot(&me, &old.by))?;
     require(crate::groups::sees_source(&me, &slot.recorder))?;
     slot.id = id;
@@ -389,7 +467,15 @@ fn save_slot(s: &Shared, slot: super::schedule::Slot) -> ApiResult<Json<Value>> 
     let now = super::now_ms();
     let mut probe = slot.clone();
     probe.normalize();
-    if probe.enabled && !c.slots_off && !rec.running() && !records_now(s, &rec.id, &c) && probe.occurrences(&m.tz(), now, now + 1).iter().any(|&(a, b)| a <= now && now < b) {
+    if probe.enabled
+        && !c.slots_off
+        && !rec.running()
+        && !records_now(s, &rec.id, &c)
+        && probe
+            .occurrences(&m.tz(), now, now + 1)
+            .iter()
+            .any(|&(a, b)| a <= now && now < b)
+    {
         crate::limits::check(s, &crate::limits::recording(&c))?;
     }
     let before = m.reserved();
@@ -399,7 +485,9 @@ fn save_slot(s: &Shared, slot: super::schedule::Slot) -> ApiResult<Json<Value>> 
             // The recordings kept must fit, as a loop's.
             let after = m.reserved();
             match m.loops_capacity() {
-                Some(cap) if after > cap && after > before => Err("not enough disk space for these recordings".into()),
+                Some(cap) if after > cap && after > before => {
+                    Err("not enough disk space for these recordings".into())
+                }
                 _ => Ok(()),
             }
         })
@@ -408,8 +496,18 @@ fn save_slot(s: &Shared, slot: super::schedule::Slot) -> ApiResult<Json<Value>> 
     Ok(Json(serde_json::to_value(saved).unwrap_or_default()))
 }
 
-async fn delete_slot(State(s): State<Shared>, CurrentUser(me): CurrentUser, UrlPath(id): UrlPath<String>) -> ApiResult<Json<Value>> {
-    let old = s.recorders.schedules.all().into_iter().find(|x| x.id == id).ok_or_else(|| not_found("slot"))?;
+async fn delete_slot(
+    State(s): State<Shared>,
+    CurrentUser(me): CurrentUser,
+    UrlPath(id): UrlPath<String>,
+) -> ApiResult<Json<Value>> {
+    let old = s
+        .recorders
+        .schedules
+        .all()
+        .into_iter()
+        .find(|x| x.id == id)
+        .ok_or_else(|| not_found("slot"))?;
     require(may_change_slot(&me, &old.by))?;
     s.recorders.schedules.delete(&id).map_err(bad)?;
     schedules_changed(&s);
@@ -417,26 +515,40 @@ async fn delete_slot(State(s): State<Shared>, CurrentUser(me): CurrentUser, UrlP
 }
 
 /// Empties a recorder's loop (it goes on recording).
-async fn clear(State(s): State<Shared>, CurrentUser(me): CurrentUser, UrlPath(id): UrlPath<String>) -> ApiResult<Json<Value>> {
+async fn clear(
+    State(s): State<Shared>,
+    CurrentUser(me): CurrentUser,
+    UrlPath(id): UrlPath<String>,
+) -> ApiResult<Json<Value>> {
     require(me.is_admin())?;
     let rec = s.recorders.get(&id).ok_or_else(|| not_found("recorder"))?;
     let m = s.recorders.clone();
-    tokio::task::spawn_blocking(move || m.clear(&rec)).await.map_err(internal)?;
+    tokio::task::spawn_blocking(move || m.clear(&rec))
+        .await
+        .map_err(internal)?;
     Ok(Json(json!({ "ok": true })))
 }
 
 fn file_response(data: Vec<u8>, mime: &'static str, cache: &'static str) -> Response {
     let mut r = Response::new(Body::from(data));
-    r.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static(mime));
-    r.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));
+    r.headers_mut()
+        .insert(header::CONTENT_TYPE, HeaderValue::from_static(mime));
+    r.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));
     r
 }
 
-async fn thumb(State(s): State<Shared>, CurrentUser(me): CurrentUser, UrlPath(id): UrlPath<String>) -> ApiResult<Response> {
+async fn thumb(
+    State(s): State<Shared>,
+    CurrentUser(me): CurrentUser,
+    UrlPath(id): UrlPath<String>,
+) -> ApiResult<Response> {
     require(sees(&me, &id))?;
     let rec = s.recorders.get(&id).ok_or_else(|| not_found("recorder"))?;
     let path = rec.dir.lock().unwrap().join("thumb.jpg");
-    let data = tokio::fs::read(path).await.map_err(|_| not_found("image"))?;
+    let data = tokio::fs::read(path)
+        .await
+        .map_err(|_| not_found("image"))?;
     Ok(file_response(data, "image/jpeg", "no-cache"))
 }
 
@@ -448,28 +560,54 @@ struct Window {
 
 /// What the player needs between two server times: per run, the proxy
 /// fragments and the original segments' clock (`map`: [t0, t1, wall0]).
-async fn media(State(s): State<Shared>, CurrentUser(me): CurrentUser, UrlPath(id): UrlPath<String>, Query(w): Query<Window>) -> ApiResult<Json<Value>> {
-    require((me.can("cut.view") || me.can("stream.access")) && crate::groups::sees_source(&me, &id))?;
+async fn media(
+    State(s): State<Shared>,
+    CurrentUser(me): CurrentUser,
+    UrlPath(id): UrlPath<String>,
+    Query(w): Query<Window>,
+) -> ApiResult<Json<Value>> {
+    require(
+        (me.can("cut.view") || me.can("stream.access")) && crate::groups::sees_source(&me, &id),
+    )?;
     let rec = s.recorders.get(&id).ok_or_else(|| not_found("recorder"))?;
     let mut out = Vec::new();
     let mut inits: Vec<(usize, PathBuf, PathBuf)> = Vec::new();
     {
         let runs = rec.runs.read().unwrap();
         for run in runs.iter() {
-            let (Some(first), Some(last)) = (run.first_wall(), run.last_wall()) else { continue };
+            let (Some(first), Some(last)) = (run.first_wall(), run.last_wall()) else {
+                continue;
+            };
             if last < w.from || first > w.to {
                 continue;
             }
-            let (Some(t_from), Some(t_to)) = (run.t_of(w.from.max(first)), run.t_of(w.to.min(last))) else { continue };
-            let map: Vec<Value> = run.master.iter().filter(|m| m.t1 >= t_from && m.t0 <= t_to).map(|m| json!([m.t0, m.t1, m.wall0])).collect();
+            let (Some(t_from), Some(t_to)) =
+                (run.t_of(w.from.max(first)), run.t_of(w.to.min(last)))
+            else {
+                continue;
+            };
+            let map: Vec<Value> = run
+                .master
+                .iter()
+                .filter(|m| m.t1 >= t_from && m.t0 <= t_to)
+                .map(|m| json!([m.t0, m.t1, m.wall0]))
+                .collect();
             // Up to the live: the newest preview fragments, ahead of the recording's last segment
             // (6 s, listed once whole).
-            let upto = if run.live && w.to >= last { f64::INFINITY } else { t_to + 4.0 };
+            let upto = if run.live && w.to >= last {
+                f64::INFINITY
+            } else {
+                t_to + 4.0
+            };
             let track = |video: bool| {
                 let t = run.track(video);
                 t.offset.map(|offset| json!({"offset": offset, "segs": t.segs.iter().filter(|p| p.t1 >= t_from - 4.0 && p.t0 <= upto).map(|p| json!([p.n, p.t0, p.t1])).collect::<Vec<_>>()}))
             };
-            inits.push((out.len(), run.track_dir(true).join("init.mp4"), run.track_dir(false).join("init.mp4")));
+            inits.push((
+                out.len(),
+                run.track_dir(true).join("init.mp4"),
+                run.track_dir(false).join("init.mp4"),
+            ));
             out.push(json!({
                 "id": run.meta.id, "live": run.live, "media": run.meta.media,
                 "from": first, "to": last,
@@ -483,7 +621,10 @@ async fn media(State(s): State<Shared>, CurrentUser(me): CurrentUser, UrlPath(id
     for (i, v, a) in inits {
         for (key, path) in [("video", v), ("audio", a)] {
             if out[i][key].is_object() {
-                let codec = tokio::fs::read(&path).await.ok().and_then(|b| mp4::codec(&b));
+                let codec = tokio::fs::read(&path)
+                    .await
+                    .ok()
+                    .and_then(|b| mp4::codec(&b));
                 out[i][key]["codec"] = json!(codec);
             }
         }
@@ -492,7 +633,11 @@ async fn media(State(s): State<Shared>, CurrentUser(me): CurrentUser, UrlPath(id
 }
 
 /// The recorded spans of the loop, for the overview bar.
-async fn coverage(State(s): State<Shared>, CurrentUser(me): CurrentUser, UrlPath(id): UrlPath<String>) -> ApiResult<Json<Value>> {
+async fn coverage(
+    State(s): State<Shared>,
+    CurrentUser(me): CurrentUser,
+    UrlPath(id): UrlPath<String>,
+) -> ApiResult<Json<Value>> {
     require(sees(&me, &id))?;
     let rec = s.recorders.get(&id).ok_or_else(|| not_found("recorder"))?;
     let runs = rec.runs.read().unwrap();
@@ -513,27 +658,48 @@ async fn coverage(State(s): State<Shared>, CurrentUser(me): CurrentUser, UrlPath
                 };
             }
             spans.extend(cur);
-            (!spans.is_empty()).then(|| spans.into_iter().map(|(a, b)| json!({"run": r.meta.id, "from": a, "to": b})).collect::<Vec<_>>())
+            (!spans.is_empty()).then(|| {
+                spans
+                    .into_iter()
+                    .map(|(a, b)| json!({"run": r.meta.id, "from": a, "to": b}))
+                    .collect::<Vec<_>>()
+            })
         })
         .flatten()
         .collect();
-    Ok(Json(json!({"spans": spans, "loopHours": rec.config().loop_hours, "now": super::now_ms()})))
+    Ok(Json(
+        json!({"spans": spans, "loopHours": rec.config().loop_hours, "now": super::now_ms()}),
+    ))
 }
 
 /// A file of the browser's proxy: `init.mp4` or a fragment `p<n>.m4s`, of the video, the first
 /// sound track (`audio`) or another one (`audio1` to `audio3`, numbered as the first's).
-async fn fragment(State(s): State<Shared>, CurrentUser(me): CurrentUser, UrlPath((id, run, track, file)): UrlPath<(String, String, String, String)>) -> ApiResult<Response> {
-    require((me.can("cut.view") || me.can("stream.access")) && crate::groups::sees_source(&me, &id))?;
+async fn fragment(
+    State(s): State<Shared>,
+    CurrentUser(me): CurrentUser,
+    UrlPath((id, run, track, file)): UrlPath<(String, String, String, String)>,
+) -> ApiResult<Response> {
+    require(
+        (me.can("cut.view") || me.can("stream.access")) && crate::groups::sees_source(&me, &id),
+    )?;
     let rec = s.recorders.get(&id).ok_or_else(|| not_found("recorder"))?;
     // The fragment's number (none: the init segment); nothing else names a file.
     let n: Option<u32> = if file == "init.mp4" {
         None
     } else {
-        Some(file.strip_prefix('p').and_then(|f| f.strip_suffix(".m4s")).and_then(|n| n.parse().ok()).ok_or_else(|| not_found("fragment"))?)
+        Some(
+            file.strip_prefix('p')
+                .and_then(|f| f.strip_suffix(".m4s"))
+                .and_then(|n| n.parse().ok())
+                .ok_or_else(|| not_found("fragment"))?,
+        )
     };
     let path = {
         let runs = rec.runs.read().unwrap();
-        let r = runs.iter().find(|r| r.meta.id == run).ok_or_else(|| not_found("run"))?;
+        let r = runs
+            .iter()
+            .find(|r| r.meta.id == run)
+            .ok_or_else(|| not_found("run"))?;
         let dir = match track.as_str() {
             "video" | "audio" => {
                 let video = track == "video";
@@ -543,7 +709,11 @@ async fn fragment(State(s): State<Shared>, CurrentUser(me): CurrentUser, UrlPath
                 }
                 r.track_dir(video)
             }
-            other => match other.strip_prefix("audio").and_then(|k| k.parse::<u32>().ok()).filter(|k| (1..=super::PREVIEW_EXTRA).contains(k)) {
+            other => match other
+                .strip_prefix("audio")
+                .and_then(|k| k.parse::<u32>().ok())
+                .filter(|k| (1..=super::PREVIEW_EXTRA).contains(k))
+            {
                 Some(k) => r.dir.join(format!("audio{k}")),
                 None => return Err(not_found("track")),
             },
@@ -553,7 +723,9 @@ async fn fragment(State(s): State<Shared>, CurrentUser(me): CurrentUser, UrlPath
             Some(n) => dir.join(format!("p{n:08}.m4s")),
         }
     };
-    let mut data = tokio::fs::read(&path).await.map_err(|_| not_found("fragment"))?;
+    let mut data = tokio::fs::read(&path)
+        .await
+        .map_err(|_| not_found("fragment"))?;
     // The init segment without its edit lists (Safari applies them, see `mp4::without_edits`).
     if n.is_none() {
         data = super::index::mp4::without_edits(&data);
@@ -562,7 +734,12 @@ async fn fragment(State(s): State<Shared>, CurrentUser(me): CurrentUser, UrlPath
 }
 
 /// The programmes of the source's guide between two server times.
-async fn epg(State(s): State<Shared>, CurrentUser(me): CurrentUser, UrlPath(id): UrlPath<String>, Query(q): Query<Window>) -> ApiResult<Json<Value>> {
+async fn epg(
+    State(s): State<Shared>,
+    CurrentUser(me): CurrentUser,
+    UrlPath(id): UrlPath<String>,
+    Query(q): Query<Window>,
+) -> ApiResult<Json<Value>> {
     require(sees(&me, &id))?;
     let rec = s.recorders.get(&id).ok_or_else(|| not_found("recorder"))?;
     let events = rec.epg.lock().unwrap().between(q.from, q.to);
@@ -578,7 +755,12 @@ struct WaveQuery {
 
 /// The sound level between two server times, in `n` columns (peak of each;
 /// -1 where nothing was recorded).
-async fn wave(State(s): State<Shared>, CurrentUser(me): CurrentUser, UrlPath(id): UrlPath<String>, Query(q): Query<WaveQuery>) -> ApiResult<Json<Value>> {
+async fn wave(
+    State(s): State<Shared>,
+    CurrentUser(me): CurrentUser,
+    UrlPath(id): UrlPath<String>,
+    Query(q): Query<WaveQuery>,
+) -> ApiResult<Json<Value>> {
     require(me.can("cut.view") && crate::groups::sees_source(&me, &id))?;
     let rec = s.recorders.get(&id).ok_or_else(|| not_found("recorder"))?;
     let n = q.n.clamp(1, 4000);
@@ -586,7 +768,9 @@ async fn wave(State(s): State<Shared>, CurrentUser(me): CurrentUser, UrlPath(id)
         return Err(bad("empty window"));
     }
     // A whole loop holds millions of levels: off the async threads, a column at a time.
-    let out = tokio::task::spawn_blocking(move || wave_columns(&rec, q.from, q.to, n)).await.map_err(internal)?;
+    let out = tokio::task::spawn_blocking(move || wave_columns(&rec, q.from, q.to, n))
+        .await
+        .map_err(internal)?;
     Ok(Json(json!({"from": q.from, "to": q.to, "levels": out})))
 }
 
@@ -597,19 +781,29 @@ fn wave_columns(rec: &super::Rec, from: f64, to: f64, n: usize) -> Vec<i16> {
     let step = 1000.0 / super::index::wave::PER_SECOND;
     let runs = rec.runs.read().unwrap();
     for run in runs.iter() {
-        let (Some(first), Some(last)) = (run.first_wall(), run.last_wall()) else { continue };
+        let (Some(first), Some(last)) = (run.first_wall(), run.last_wall()) else {
+            continue;
+        };
         if last < from || first > to {
             continue;
         }
         for seg in &run.audio.segs {
-            let Some(w) = run.audio.waves.get(&seg.n) else { continue };
-            let Some(w0) = run.wall_of(seg.t0) else { continue };
+            let Some(w) = run.audio.waves.get(&seg.n) else {
+                continue;
+            };
+            let Some(w0) = run.wall_of(seg.t0) else {
+                continue;
+            };
             let w1 = w0 + w.len() as f64 * step;
             if w1 < from || w0 > to {
                 continue;
             }
             // The levels inside the window, then one slice per column (its peak at once).
-            let mut j = if w0 < from { ((from - w0) / step).ceil() as usize } else { 0 };
+            let mut j = if w0 < from {
+                ((from - w0) / step).ceil() as usize
+            } else {
+                0
+            };
             let j_end = (((to - w0) / step).ceil().max(0.0) as usize).min(w.len());
             while j < j_end {
                 let i = (((w0 + j as f64 * step) - from) / per) as usize;
@@ -648,7 +842,12 @@ fn frame_cache() -> &'static FrameCache {
 }
 
 /// A still of the loop at a server time, from the proxy (the timeline's strip).
-async fn frame(State(s): State<Shared>, CurrentUser(me): CurrentUser, UrlPath(id): UrlPath<String>, Query(q): Query<At>) -> ApiResult<Response> {
+async fn frame(
+    State(s): State<Shared>,
+    CurrentUser(me): CurrentUser,
+    UrlPath(id): UrlPath<String>,
+    Query(q): Query<At>,
+) -> ApiResult<Response> {
     require(sees(&me, &id))?;
     let rec = s.recorders.get(&id).ok_or_else(|| not_found("recorder"))?;
     let h = q.h.clamp(36, 540) & !1;
@@ -665,15 +864,44 @@ async fn frame(State(s): State<Shared>, CurrentUser(me): CurrentUser, UrlPath(id
             .segs
             .iter()
             .find(|p| p.t0 <= t && t < p.t1)
-            .or_else(|| run.video.segs.iter().min_by(|a, b| (a.t0 - t).abs().min((a.t1 - t).abs()).total_cmp(&(b.t0 - t).abs().min((b.t1 - t).abs()))).filter(|p| (p.t0 - t).abs().min((p.t1 - t).abs()) < 2.0))
+            .or_else(|| {
+                run.video
+                    .segs
+                    .iter()
+                    .min_by(|a, b| {
+                        (a.t0 - t)
+                            .abs()
+                            .min((a.t1 - t).abs())
+                            .total_cmp(&(b.t0 - t).abs().min((b.t1 - t).abs()))
+                    })
+                    .filter(|p| (p.t0 - t).abs().min((p.t1 - t).abs()) < 2.0)
+            })
             .ok_or_else(|| not_found("image"))?;
         let t = t.clamp(p.t0, p.t1);
         // One still per 1/10 s is enough for a strip (per second for a wide view).
-        let key = if q.fast > 0 { format!("{id}/{}/{}/k{}/{h}", run.meta.id, p.n, t.round() as i64) } else { format!("{id}/{}/{}/{}/{h}", run.meta.id, p.n, (t * 10.0).round() as i64) };
-        (run.track_dir(true).join("init.mp4"), run.proxy_path(true, p.n), t, key)
+        let key = if q.fast > 0 {
+            format!("{id}/{}/{}/k{}/{h}", run.meta.id, p.n, t.round() as i64)
+        } else {
+            format!(
+                "{id}/{}/{}/{}/{h}",
+                run.meta.id,
+                p.n,
+                (t * 10.0).round() as i64
+            )
+        };
+        (
+            run.track_dir(true).join("init.mp4"),
+            run.proxy_path(true, p.n),
+            t,
+            key,
+        )
     };
     if let Some(img) = frame_cache().lock().unwrap().get(&key).cloned() {
-        return Ok(file_response(img.to_vec(), "image/jpeg", "private, max-age=86400"));
+        return Ok(file_response(
+            img.to_vec(),
+            "image/jpeg",
+            "private, max-age=86400",
+        ));
     }
     let _permit = s.recorders.grabs.acquire().await.map_err(internal)?;
     // Key frame only, else the frame itself, else the fragment's first frame (t past its last one).
@@ -694,7 +922,14 @@ async fn frame(State(s): State<Shared>, CurrentUser(me): CurrentUser, UrlPath(id
     Ok(file_response(img, "image/jpeg", "private, max-age=86400"))
 }
 
-async fn grab(ffmpeg: &str, init: &Path, seg: &Path, t: f64, h: u32, fast: bool) -> Option<Vec<u8>> {
+async fn grab(
+    ffmpeg: &str,
+    init: &Path,
+    seg: &Path,
+    t: f64,
+    h: u32,
+    fast: bool,
+) -> Option<Vec<u8>> {
     let input = format!("concat:{}|{}", init.display(), seg.display());
     let mut cmd = tokio::process::Command::new(ffmpeg);
     super::background(&mut cmd);
@@ -707,7 +942,17 @@ async fn grab(ffmpeg: &str, init: &Path, seg: &Path, t: f64, h: u32, fast: bool)
     let out = cmd
         .args(["-copyts", "-i", &input, "-vf"])
         .arg(format!("select='gte(t,{from:.4})',scale=-2:{h}"))
-        .args(["-frames:v", "1", "-q:v", "6", "-f", "image2pipe", "-c:v", "mjpeg", "pipe:1"])
+        .args([
+            "-frames:v",
+            "1",
+            "-q:v",
+            "6",
+            "-f",
+            "image2pipe",
+            "-c:v",
+            "mjpeg",
+            "pipe:1",
+        ])
         .stdin(std::process::Stdio::null())
         // A still nobody waits for any more (the view moved) is not finished.
         .kill_on_drop(true)
@@ -718,7 +963,9 @@ async fn grab(ffmpeg: &str, init: &Path, seg: &Path, t: f64, h: u32, fast: bool)
 }
 
 fn disk(path: &Path) -> Value {
-    super::disk_space(path).map(|(total, free)| json!({"total": total, "free": free})).unwrap_or(Value::Null)
+    super::disk_space(path)
+        .map(|(total, free)| json!({"total": total, "free": free}))
+        .unwrap_or(Value::Null)
 }
 
 /// The disks of the loops and the clips, what each loop reserves and what fits.
@@ -771,4 +1018,3 @@ async fn storage(State(s): State<Shared>, CurrentUser(me): CurrentUser) -> ApiRe
     .map_err(internal)?;
     Ok(Json(v))
 }
-

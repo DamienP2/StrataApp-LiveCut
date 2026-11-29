@@ -86,7 +86,12 @@ fn kind(b: &[u8]) -> Option<(&'static str, &'static str)> {
 
 pub fn routes() -> Router<Shared> {
     Router::new()
-        .route("/api/slates", get(list).post(add).layer(axum::extract::DefaultBodyLimit::max(MAX + 4096)))
+        .route(
+            "/api/slates",
+            get(list)
+                .post(add)
+                .layer(axum::extract::DefaultBodyLimit::max(MAX + 4096)),
+        )
         .route("/api/slates/{id}", delete(remove))
         .route("/api/slates/{id}/image", get(image))
 }
@@ -109,7 +114,12 @@ struct Named {
     source: String,
 }
 
-async fn add(State(s): State<Shared>, CurrentUser(me): CurrentUser, Query(q): Query<Named>, body: Bytes) -> ApiResult<Json<Image>> {
+async fn add(
+    State(s): State<Shared>,
+    CurrentUser(me): CurrentUser,
+    Query(q): Query<Named>,
+    body: Bytes,
+) -> ApiResult<Json<Image>> {
     require(me.can("stream.mixer"))?;
     if body.len() > MAX {
         return Err(bad("an image is 10 MB at most"));
@@ -121,11 +131,23 @@ async fn add(State(s): State<Shared>, CurrentUser(me): CurrentUser, Query(q): Qu
     if q.kind == "overlay" && ext != "png" {
         return Err(bad("an overlay is a PNG"));
     }
-    s.recorders.get(&q.source).ok_or_else(|| not_found("recorder"))?;
-    let name: String = q.name.trim().chars().filter(|c| !c.is_control()).take(80).collect();
+    s.recorders
+        .get(&q.source)
+        .ok_or_else(|| not_found("recorder"))?;
+    let name: String = q
+        .name
+        .trim()
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(80)
+        .collect();
     let img = Image {
         id: crate::api::new_id(),
-        name: if name.is_empty() { "image".into() } else { name },
+        name: if name.is_empty() {
+            "image".into()
+        } else {
+            name
+        },
         ext: ext.into(),
         added: crate::recorder::now_ms(),
         by: me.username.clone(),
@@ -141,10 +163,19 @@ async fn add(State(s): State<Shared>, CurrentUser(me): CurrentUser, Query(q): Qu
         if i.images.len() >= MAX_IMAGES {
             return Err("too many images: delete some first".into());
         }
-        if i.images.iter().filter(|x| x.source == saved.source && x.kind == saved.kind).count() >= EACH {
+        if i.images
+            .iter()
+            .filter(|x| x.source == saved.source && x.kind == saved.kind)
+            .count()
+            >= EACH
+        {
             return Err("3 images at most for each use of a source: delete one first".into());
         }
-        std::fs::write(dir(&data_dir).join(format!("{}.{}", saved.id, saved.ext)), &body).map_err(|e| e.to_string())?;
+        std::fs::write(
+            dir(&data_dir).join(format!("{}.{}", saved.id, saved.ext)),
+            &body,
+        )
+        .map_err(|e| e.to_string())?;
         i.images.push(saved);
         save(&data_dir, &i)
     })
@@ -155,13 +186,19 @@ async fn add(State(s): State<Shared>, CurrentUser(me): CurrentUser, Query(q): Qu
     Ok(Json(img))
 }
 
-async fn remove(State(s): State<Shared>, CurrentUser(me): CurrentUser, UrlPath(id): UrlPath<String>) -> ApiResult<StatusCode> {
+async fn remove(
+    State(s): State<Shared>,
+    CurrentUser(me): CurrentUser,
+    UrlPath(id): UrlPath<String>,
+) -> ApiResult<StatusCode> {
     require(me.can("stream.mixer"))?;
     let data_dir = s.data_dir.clone();
     let gone = crate::api::blocking(move || -> Result<Option<Image>, String> {
         let _g = LOCK.lock().unwrap();
         let mut i = load(&data_dir);
-        let Some(pos) = i.images.iter().position(|x| x.id == id) else { return Ok(None) };
+        let Some(pos) = i.images.iter().position(|x| x.id == id) else {
+            return Ok(None);
+        };
         let img = i.images.remove(pos);
         save(&data_dir, &i)?;
         let _ = std::fs::remove_file(dir(&data_dir).join(format!("{}.{}", img.id, img.ext)));
@@ -170,19 +207,39 @@ async fn remove(State(s): State<Shared>, CurrentUser(me): CurrentUser, UrlPath(i
     .await?
     .map_err(bad)?
     .ok_or_else(|| not_found("image"))?;
-    tracing::info!("{} deleted the Streamer's picture {}", me.username, gone.name);
+    tracing::info!(
+        "{} deleted the Streamer's picture {}",
+        me.username,
+        gone.name
+    );
     s.changed("slates");
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn image(State(s): State<Shared>, CurrentUser(me): CurrentUser, UrlPath(id): UrlPath<String>) -> ApiResult<Response> {
+async fn image(
+    State(s): State<Shared>,
+    CurrentUser(me): CurrentUser,
+    UrlPath(id): UrlPath<String>,
+) -> ApiResult<Response> {
     require(me.can("stream.access"))?;
-    let img = load(&s.data_dir).images.into_iter().find(|x| x.id == id).ok_or_else(|| not_found("image"))?;
-    let data = tokio::fs::read(dir(&s.data_dir).join(format!("{}.{}", img.id, img.ext))).await.map_err(|_| not_found("image"))?;
-    let mime = kind(&data).map(|k| k.1).unwrap_or("application/octet-stream");
+    let img = load(&s.data_dir)
+        .images
+        .into_iter()
+        .find(|x| x.id == id)
+        .ok_or_else(|| not_found("image"))?;
+    let data = tokio::fs::read(dir(&s.data_dir).join(format!("{}.{}", img.id, img.ext)))
+        .await
+        .map_err(|_| not_found("image"))?;
+    let mime = kind(&data)
+        .map(|k| k.1)
+        .unwrap_or("application/octet-stream");
     let mut r = Response::new(axum::body::Body::from(data));
-    r.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static(mime));
-    r.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("private, max-age=86400"));
+    r.headers_mut()
+        .insert(header::CONTENT_TYPE, HeaderValue::from_static(mime));
+    r.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, max-age=86400"),
+    );
     Ok(r)
 }
 

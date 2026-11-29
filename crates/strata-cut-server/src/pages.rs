@@ -48,7 +48,14 @@ use crate::{
 };
 
 /// The formats a page may have (progressive: a page has no fields).
-pub const FORMATS: [&str; 6] = ["1080p25", "1080p50", "1080p2997", "1080p5994", "720p50", "720p5994"];
+pub const FORMATS: [&str; 6] = [
+    "1080p25",
+    "1080p50",
+    "1080p2997",
+    "1080p5994",
+    "720p50",
+    "720p5994",
+];
 
 /// The part of the page kept, in the window's pixels: its left, its top and its width (its height
 /// is 9/16 of it).
@@ -114,7 +121,12 @@ static PAGES: OnceLock<Arc<Pages>> = OnceLock::new();
 
 /// Made with the recorders: the pages, and what stops those no longer wanted.
 pub fn init(m: &Arc<Manager>) {
-    let pages = Arc::new(Pages { data_dir: m.data_dir().to_path_buf(), ffmpeg: m.ffmpeg.clone(), manager: Arc::downgrade(m), running: Mutex::new(HashMap::new()) });
+    let pages = Arc::new(Pages {
+        data_dir: m.data_dir().to_path_buf(),
+        ffmpeg: m.ffmpeg.clone(),
+        manager: Arc::downgrade(m),
+        running: Mutex::new(HashMap::new()),
+    });
     if PAGES.set(pages.clone()).is_err() {
         return;
     }
@@ -123,7 +135,9 @@ pub fn init(m: &Arc<Manager>) {
         let mut idle: HashMap<String, i64> = HashMap::new();
         loop {
             tokio::time::sleep(Duration::from_secs(10)).await;
-            let Some(m) = pages.manager.upgrade() else { return };
+            let Some(m) = pages.manager.upgrade() else {
+                return;
+            };
             let now = crate::recorder::now_ms();
             let ids: Vec<String> = pages.running.lock().unwrap().keys().cloned().collect();
             for id in ids {
@@ -150,11 +164,24 @@ fn pages() -> Option<&'static Arc<Pages>> {
 /// its stream goes to.
 pub fn ensure(c: &RecorderConfig) -> Option<u16> {
     let p = pages()?;
-    let f = Format::parse(&c.video_mode).filter(|f| !f.interlaced).unwrap_or(Format { width: 1920, height: 1080, interlaced: false, num: 25, den: 1 });
+    let f = Format::parse(&c.video_mode)
+        .filter(|f| !f.interlaced)
+        .unwrap_or(Format {
+            width: 1920,
+            height: 1080,
+            interlaced: false,
+            num: 25,
+            den: 1,
+        });
     let sound = c.audio_channels > 0;
     let kbps = ((if c.bitrate > 0.0 { c.bitrate } else { 6.0 }) * 1000.0) as u32;
-    let home = host_of(&c.url).filter(|h| h.2).map(|(h, port, _)| (h, port));
-    let key = format!("{}x{}@{}/{}:{sound}:{kbps}:{}:{home:?}", f.width, f.height, f.num, f.den, c.cbr);
+    let home = host_of(&c.url)
+        .filter(|h| h.2)
+        .map(|(h, port, _)| (h, port));
+    let key = format!(
+        "{}x{}@{}/{}:{sound}:{kbps}:{}:{home:?}",
+        f.width, f.height, f.num, f.den, c.cbr
+    );
     let mut running = p.running.lock().unwrap();
     if let Some(page) = running.get(&c.id) {
         if page.key == key && !*page.stop.borrow() {
@@ -165,7 +192,11 @@ pub fn ensure(c: &RecorderConfig) -> Option<u16> {
     let dir = p.data_dir.join("pages").join(&c.id);
     let _ = std::fs::create_dir_all(&dir);
     let saved: Saved = crate::paths::read_json(&dir.join("state.json")).unwrap_or_default();
-    let full = Crop { x: 0.0, y: 0.0, w: f.width as f64 };
+    let full = Crop {
+        x: 0.0,
+        y: 0.0,
+        w: f.width as f64,
+    };
     let port = free_port(false)?;
     let page = Arc::new(Page {
         id: c.id.clone(),
@@ -179,7 +210,12 @@ pub fn ensure(c: &RecorderConfig) -> Option<u16> {
         cbr: c.cbr,
         key,
         port,
-        crop: Mutex::new(saved.crop.map(|k| clamp(k, f.width, f.height)).unwrap_or(full)),
+        crop: Mutex::new(
+            saved
+                .crop
+                .map(|k| clamp(k, f.width, f.height))
+                .unwrap_or(full),
+        ),
         url: Mutex::new(saved.url),
         home,
         given: c.url.trim().to_string(),
@@ -205,7 +241,10 @@ impl Pages {
     fn close(&self, id: &str) {
         if let Some(p) = self.running.lock().unwrap().remove(id) {
             let _ = p.stop.send(true);
-            tracing::info!("{}: the page's browser closed (the source no longer received)", p.name);
+            tracing::info!(
+                "{}: the page's browser closed (the source no longer received)",
+                p.name
+            );
         }
     }
 
@@ -219,7 +258,11 @@ fn clamp(c: Crop, w: u32, h: u32) -> Crop {
     let (w, h) = (w as f64, h as f64);
     let cw = c.w.clamp(w / 4.0, w).min(h * 16.0 / 9.0);
     let ch = cw * 9.0 / 16.0;
-    Crop { x: c.x.clamp(0.0, w - cw).round(), y: c.y.clamp(0.0, h - ch).round(), w: cw.round() }
+    Crop {
+        x: c.x.clamp(0.0, w - cw).round(),
+        y: c.y.clamp(0.0, h - ch).round(),
+        w: cw.round(),
+    }
 }
 
 impl Page {
@@ -230,7 +273,10 @@ impl Page {
     }
 
     fn save(&self) {
-        let s = Saved { url: self.url.lock().unwrap().clone(), crop: Some(*self.crop.lock().unwrap()) };
+        let s = Saved {
+            url: self.url.lock().unwrap().clone(),
+            crop: Some(*self.crop.lock().unwrap()),
+        };
         let _ = crate::paths::write_json(&self.dir.join("state.json"), &s, false);
     }
 }
@@ -246,10 +292,15 @@ fn chrome() -> Option<String> {
         return Some(p);
     }
     let path = std::env::var_os("PATH")?;
-    ["google-chrome-stable", "google-chrome", "chromium", "chromium-browser"]
-        .into_iter()
-        .find(|p| std::env::split_paths(&path).any(|d| d.join(p).is_file()))
-        .map(String::from)
+    [
+        "google-chrome-stable",
+        "google-chrome",
+        "chromium",
+        "chromium-browser",
+    ]
+    .into_iter()
+    .find(|p| std::env::split_paths(&path).any(|d| d.join(p).is_file()))
+    .map(String::from)
 }
 
 use crate::util::free_port;
@@ -260,7 +311,9 @@ fn free_display() -> u32 {
     (90..400)
         .find(|d| {
             let (lock, sock) = (format!("/tmp/.X{d}-lock"), format!("/tmp/.X11-unix/X{d}"));
-            let pid = std::fs::read_to_string(&lock).ok().and_then(|p| p.trim().parse::<u32>().ok());
+            let pid = std::fs::read_to_string(&lock)
+                .ok()
+                .and_then(|p| p.trim().parse::<u32>().ok());
             match pid {
                 Some(p) if Path::new(&format!("/proc/{p}")).exists() => false,
                 Some(_) => {
@@ -288,8 +341,20 @@ async fn screen(page: &Page, display: u32) -> Option<tokio::process::Child> {
         let conf = page.dir.join("xorg.conf");
         let _ = std::fs::write(&conf, xorg_conf(w, h, page.rate));
         let mut cmd = Command::new(XORG);
-        cmd.arg(format!(":{display}")).arg("-config").arg(&conf).arg("-logfile").arg(page.dir.join("xorg.log")).args(["-noreset", "-nolisten", "tcp"]);
-        if let Ok(mut c) = cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).kill_on_drop(true).process_group(0).spawn() {
+        cmd.arg(format!(":{display}"))
+            .arg("-config")
+            .arg(&conf)
+            .arg("-logfile")
+            .arg(page.dir.join("xorg.log"))
+            .args(["-noreset", "-nolisten", "tcp"]);
+        if let Ok(mut c) = cmd
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .process_group(0)
+            .spawn()
+        {
             crate::procs::tag(c.id(), format!("rec:{}", page.id), "Screen");
             if appears(Path::new(&socket), 10).await {
                 return Some(c);
@@ -297,11 +362,33 @@ async fn screen(page: &Page, display: u32) -> Option<tokio::process::Child> {
             kill_group(&c);
             let _ = c.kill().await;
         }
-        tracing::warn!("{}: Xorg does not start here (see {}): Xvfb instead", page.name, page.dir.join("xorg.log").display());
+        tracing::warn!(
+            "{}: Xorg does not start here (see {}): Xvfb instead",
+            page.name,
+            page.dir.join("xorg.log").display()
+        );
         NO_XORG.store(true, Ordering::Relaxed);
-        let _ = (std::fs::remove_file(format!("/tmp/.X{display}-lock")), std::fs::remove_file(&socket));
+        let _ = (
+            std::fs::remove_file(format!("/tmp/.X{display}-lock")),
+            std::fs::remove_file(&socket),
+        );
     }
-    let mut c = Command::new("Xvfb").args([format!(":{display}"), "-screen".into(), "0".into(), format!("{w}x{h}x24"), "-nolisten".into(), "tcp".into()]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).kill_on_drop(true).process_group(0).spawn().ok()?;
+    let mut c = Command::new("Xvfb")
+        .args([
+            format!(":{display}"),
+            "-screen".into(),
+            "0".into(),
+            format!("{w}x{h}x24"),
+            "-nolisten".into(),
+            "tcp".into(),
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .process_group(0)
+        .spawn()
+        .ok()?;
     crate::procs::tag(c.id(), format!("rec:{}", page.id), "Screen");
     if appears(Path::new(&socket), 10).await {
         return Some(c);
@@ -398,45 +485,95 @@ async fn run(pages: Arc<Pages>, page: Arc<Page>) {
 }
 
 /// One run of a page's processes: until one stops (why) or the page is stopped (none).
-async fn run_once(pages: &Pages, page: &Arc<Page>, stop: &mut watch::Receiver<bool>) -> Option<String> {
-    let Some(browser) = chrome() else { return Some("no browser installed (Chrome or Chromium: run the install script again)".into()) };
+async fn run_once(
+    pages: &Pages,
+    page: &Arc<Page>,
+    stop: &mut watch::Receiver<bool>,
+) -> Option<String> {
+    let Some(browser) = chrome() else {
+        return Some(
+            "no browser installed (Chrome or Chromium: run the install script again)".into(),
+        );
+    };
     // Its sound card's socket in a short folder (a socket's path is 108 characters at most).
     let rt = std::env::temp_dir().join(format!("strata-page-{}", page.id));
     let _ = std::fs::create_dir_all(&rt);
     let display = free_display();
     let (w, h) = (page.w, page.h);
     // Its screen.
-    let Some(mut xvfb) = screen(page, display).await else { return Some("its screen (Xorg or Xvfb) does not start (run the install script again)".into()) };
+    let Some(mut xvfb) = screen(page, display).await else {
+        return Some(
+            "its screen (Xorg or Xvfb) does not start (run the install script again)".into(),
+        );
+    };
     // Its sound card: a sink only it plays into.
     let socket = rt.join("pulse.sock");
     let _ = std::fs::remove_file(&socket);
     let mut pulse = None;
     if page.sound {
-        let load = [format!("module-native-protocol-unix socket={} auth-anonymous=1", socket.display()), "module-null-sink sink_name=out".into(), "module-always-sink".into()];
+        let load = [
+            format!(
+                "module-native-protocol-unix socket={} auth-anonymous=1",
+                socket.display()
+            ),
+            "module-null-sink sink_name=out".into(),
+            "module-always-sink".into(),
+        ];
         let mut cmd = Command::new("pulseaudio");
-        cmd.args(["-n", "--daemonize=no", "--exit-idle-time=-1", "--use-pid-file=no", "--disallow-exit"]);
+        cmd.args([
+            "-n",
+            "--daemonize=no",
+            "--exit-idle-time=-1",
+            "--use-pid-file=no",
+            "--disallow-exit",
+        ]);
         for l in &load {
             cmd.args(["-L", l]);
         }
-        cmd.env("PULSE_RUNTIME_PATH", &rt).env("HOME", &page.dir).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).kill_on_drop(true);
+        cmd.env("PULSE_RUNTIME_PATH", &rt)
+            .env("HOME", &page.dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
         match cmd.spawn() {
             Ok(c) => {
                 crate::procs::tag(c.id(), format!("rec:{}", page.id), "Sound card");
                 pulse = Some(c)
             }
-            Err(e) => return Some(format!("cannot start PulseAudio (run the install script again): {e}")),
+            Err(e) => {
+                return Some(format!(
+                    "cannot start PulseAudio (run the install script again): {e}"
+                ))
+            }
         }
         if !appears(&socket, 10).await {
             return Some("its sound card (PulseAudio) does not start".into());
         }
     }
     // Its browser, full screen on it.
-    let Some(cdp_port) = free_port(true) else { return Some("no free local port".into()) };
+    let Some(cdp_port) = free_port(true) else {
+        return Some("no free local port".into());
+    };
     let url = page.url.lock().unwrap().clone();
     let mut args: Vec<String> = [
-        "--kiosk", "--no-first-run", "--no-default-browser-check", "--noerrdialogs", "--disable-infobars", "--disable-session-crashed-bubble", "--hide-crash-restore-bubble",
-        "--autoplay-policy=no-user-gesture-required", "--disable-features=Translate,MediaRouter,DialMediaRouteProvider", "--password-store=basic", "--disable-dev-shm-usage", "--window-position=0,0",
-        "--disable-background-networking", "--disable-component-update", "--disable-sync", "--disable-default-apps", "--disable-extensions",
+        "--kiosk",
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--noerrdialogs",
+        "--disable-infobars",
+        "--disable-session-crashed-bubble",
+        "--hide-crash-restore-bubble",
+        "--autoplay-policy=no-user-gesture-required",
+        "--disable-features=Translate,MediaRouter,DialMediaRouteProvider",
+        "--password-store=basic",
+        "--disable-dev-shm-usage",
+        "--window-position=0,0",
+        "--disable-background-networking",
+        "--disable-component-update",
+        "--disable-sync",
+        "--disable-default-apps",
+        "--disable-extensions",
     ]
     .map(String::from)
     .to_vec();
@@ -444,7 +581,10 @@ async fn run_once(pages: &Pages, page: &Arc<Page>, stop: &mut watch::Receiver<bo
     // Its DevTools on the loopback, for this server alone: no page may talk to them (no origin
     // allowed; this server's client sends none).
     args.push(format!("--remote-debugging-port={cdp_port}"));
-    args.push(format!("--user-data-dir={}", page.dir.join("profile").display()));
+    args.push(format!(
+        "--user-data-dir={}",
+        page.dir.join("profile").display()
+    ));
     // As root (a container), or where the system refused it its sandbox, Chrome runs without.
     if unsafe { libc::geteuid() } == 0 || NO_SANDBOX.load(Ordering::Relaxed) {
         args.push("--no-sandbox".into());
@@ -457,8 +597,17 @@ async fn run_once(pages: &Pages, page: &Arc<Page>, stop: &mut watch::Receiver<bo
     }
     let mut cmd = Command::new(&browser);
     // What it says, kept beside its profile (the last start's).
-    let log = std::fs::File::create(page.dir.join("browser.log")).map(Stdio::from).unwrap_or_else(|_| Stdio::null());
-    cmd.process_group(0).args(&args).env("DISPLAY", format!(":{display}")).env("HOME", &page.dir).stdin(Stdio::null()).stdout(Stdio::null()).stderr(log).kill_on_drop(true);
+    let log = std::fs::File::create(page.dir.join("browser.log"))
+        .map(Stdio::from)
+        .unwrap_or_else(|_| Stdio::null());
+    cmd.process_group(0)
+        .args(&args)
+        .env("DISPLAY", format!(":{display}"))
+        .env("HOME", &page.dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(log)
+        .kill_on_drop(true);
     if page.sound {
         cmd.env("PULSE_SERVER", format!("unix:{}", socket.display()));
     }
@@ -477,23 +626,34 @@ async fn run_once(pages: &Pages, page: &Arc<Page>, stop: &mut watch::Receiver<bo
             kill_group(&xvfb);
             // Its sandbox refused (user namespaces closed to the service): the next start without.
             let said = std::fs::read_to_string(page.dir.join("browser.log")).unwrap_or_default();
-            if said.contains("No usable sandbox") || (said.contains("sandbox") && said.contains("FATAL")) {
+            if said.contains("No usable sandbox")
+                || (said.contains("sandbox") && said.contains("FATAL"))
+            {
                 NO_SANDBOX.store(true, Ordering::Relaxed);
-                return Some("the browser's sandbox is refused by the system: it starts again without".into());
+                return Some(
+                    "the browser's sandbox is refused by the system: it starts again without"
+                        .into(),
+                );
             }
             return Some(format!("the browser does not answer: {e}"));
         }
     };
     *page.cdp.lock().unwrap() = Some(cdp.clone());
     // The last address opened, else (none, or no longer allowed) the one the admin gave.
-    let url = if !url.is_empty() && reachable(page, &url).await.is_ok() { url } else { page.given.clone() };
+    let url = if !url.is_empty() && reachable(page, &url).await.is_ok() {
+        url
+    } else {
+        page.given.clone()
+    };
     if !url.is_empty() {
         if let Err(e) = cdp.call("Page.navigate", json!({ "url": url }), true).await {
             tracing::warn!("{}: its address does not open: {e}", page.name);
         }
     }
     // Filmed: the screen and the sound, raw; the frame kept here; encoded.
-    let Some(audio_port) = free_port(true) else { return Some("no free local port".into()) };
+    let Some(audio_port) = free_port(true) else {
+        return Some("no free local port".into());
+    };
     let film = film(pages, page, display, &socket, audio_port);
     let watch_cast = tokio::spawn(cast(page.clone(), cdp.clone()));
     let why = tokio::select! {
@@ -512,28 +672,74 @@ async fn run_once(pages: &Pages, page: &Arc<Page>, stop: &mut watch::Receiver<bo
     }
     kill_group(&xvfb);
     let _ = xvfb.kill().await;
-    let _ = (std::fs::remove_file(format!("/tmp/.X{display}-lock")), std::fs::remove_file(format!("/tmp/.X11-unix/X{display}")));
+    let _ = (
+        std::fs::remove_file(format!("/tmp/.X{display}-lock")),
+        std::fs::remove_file(format!("/tmp/.X11-unix/X{display}")),
+    );
     why
 }
 
 /// Films the page: FFmpeg grabs the screen (and the sound), its frames are reframed here and
 /// given to the encoder. Ends with why.
-async fn film(pages: &Pages, page: &Arc<Page>, display: u32, socket: &Path, audio_port: u16) -> String {
+async fn film(
+    pages: &Pages,
+    page: &Arc<Page>,
+    display: u32,
+    socket: &Path,
+    audio_port: u16,
+) -> String {
     let (w, h) = (page.w as usize, page.h as usize);
     let rate = format!("{}/{}", page.rate.0, page.rate.1);
-    let fps = (page.rate.0 as f64 / page.rate.1.max(1) as f64).round().max(1.0) as u32;
+    let fps = (page.rate.0 as f64 / page.rate.1.max(1) as f64)
+        .round()
+        .max(1.0) as u32;
     // The encoder: the sound on a local port (or silence), opened first (it waits there for the
     // grabber, which then sends the frames its input waits for), the frames on its input.
     let mut enc = std::process::Command::new(&pages.ffmpeg);
     enc.args(["-hide_banner", "-nostdin", "-loglevel", "error"]);
     if page.sound {
-        enc.args(["-thread_queue_size", "1024", "-f", "f32le", "-ar", "48000", "-ac", "2", "-i", &format!("tcp://127.0.0.1:{audio_port}?listen=1")]);
+        enc.args([
+            "-thread_queue_size",
+            "1024",
+            "-f",
+            "f32le",
+            "-ar",
+            "48000",
+            "-ac",
+            "2",
+            "-i",
+            &format!("tcp://127.0.0.1:{audio_port}?listen=1"),
+        ]);
     } else {
         enc.args(["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo"]);
     }
-    enc.args(["-thread_queue_size", "64", "-f", "rawvideo", "-pix_fmt", "yuv420p", "-s", &format!("{w}x{h}"), "-framerate", &rate, "-i", "pipe:0"]);
+    enc.args([
+        "-thread_queue_size",
+        "64",
+        "-f",
+        "rawvideo",
+        "-pix_fmt",
+        "yuv420p",
+        "-s",
+        &format!("{w}x{h}"),
+        "-framerate",
+        &rate,
+        "-i",
+        "pipe:0",
+    ]);
     let k = page.kbps;
-    enc.args(["-map", "1:v", "-map", "0:a", "-c:v", "libx264", "-preset", "superfast", "-pix_fmt", "yuv420p"]);
+    enc.args([
+        "-map",
+        "1:v",
+        "-map",
+        "0:a",
+        "-c:v",
+        "libx264",
+        "-preset",
+        "superfast",
+        "-pix_fmt",
+        "yuv420p",
+    ]);
     enc.args(crate::recorder::rate_args(k, page.cbr));
     enc.args(["-g", &(fps * 2).to_string(), "-c:a", "aac", "-b:a", "160k"]);
     enc.args(crate::recorder::muxrate_args(k, 160, page.cbr));
@@ -549,14 +755,63 @@ async fn film(pages: &Pages, page: &Arc<Page>, display: u32, socket: &Path, audi
     };
     // The grabber: the screen raw on its output, the sound to the encoder.
     let mut grab = std::process::Command::new(&pages.ffmpeg);
-    grab.args(["-hide_banner", "-nostdin", "-loglevel", "error", "-thread_queue_size", "512", "-f", "x11grab", "-draw_mouse", "0", "-framerate", &rate, "-video_size", &format!("{w}x{h}"), "-i", &format!(":{display}")]);
+    grab.args([
+        "-hide_banner",
+        "-nostdin",
+        "-loglevel",
+        "error",
+        "-thread_queue_size",
+        "512",
+        "-f",
+        "x11grab",
+        "-draw_mouse",
+        "0",
+        "-framerate",
+        &rate,
+        "-video_size",
+        &format!("{w}x{h}"),
+        "-i",
+        &format!(":{display}"),
+    ]);
     if page.sound {
-        grab.args(["-thread_queue_size", "1024", "-f", "pulse", "-server", &format!("unix:{}", socket.display()), "-i", "out.monitor"]);
+        grab.args([
+            "-thread_queue_size",
+            "1024",
+            "-f",
+            "pulse",
+            "-server",
+            &format!("unix:{}", socket.display()),
+            "-i",
+            "out.monitor",
+        ]);
     }
-    grab.args(["-map", "0:v", "-fps_mode", "cfr", "-r", &rate, "-f", "rawvideo", "-pix_fmt", "yuv420p", "pipe:1"]);
+    grab.args([
+        "-map",
+        "0:v",
+        "-fps_mode",
+        "cfr",
+        "-r",
+        &rate,
+        "-f",
+        "rawvideo",
+        "-pix_fmt",
+        "yuv420p",
+        "pipe:1",
+    ]);
     if page.sound {
         // Its sound in step with the frames (both from the moment 0, at their own rate).
-        grab.args(["-map", "1:a", "-af", "aresample=48000:async=1:first_pts=0", "-f", "f32le", "-ar", "48000", "-ac", "2"]);
+        grab.args([
+            "-map",
+            "1:a",
+            "-af",
+            "aresample=48000:async=1:first_pts=0",
+            "-f",
+            "f32le",
+            "-ar",
+            "48000",
+            "-ac",
+            "2",
+        ]);
         grab.arg(format!("tcp://127.0.0.1:{audio_port}"));
     }
     grab.stdin(Stdio::null()).stdout(Stdio::piped());
@@ -567,12 +822,17 @@ async fn film(pages: &Pages, page: &Arc<Page>, display: u32, socket: &Path, audi
     // (Both killed and waited for however this ends: dropped with the page too.)
     let mut grab = match Proc::start(grab) {
         Ok(c) => {
-            crate::procs::tag(Some(c.child.id()), format!("rec:{}", page.id), "Screen capture");
+            crate::procs::tag(
+                Some(c.child.id()),
+                format!("rec:{}", page.id),
+                "Screen capture",
+            );
             c
         }
         Err(e) => return format!("cannot start {}: {e}", pages.ffmpeg),
     };
-    let (Some(mut input), Some(mut output)) = (grab.child.stdout.take(), enc.child.stdin.take()) else {
+    let (Some(mut input), Some(mut output)) = (grab.child.stdout.take(), enc.child.stdin.take())
+    else {
         return "cannot read the grabber".into();
     };
     let p = page.clone();
@@ -617,7 +877,11 @@ async fn film(pages: &Pages, page: &Arc<Page>, display: u32, socket: &Path, audi
         })
         .ok();
     let why = rx.await.unwrap_or("the frames stopped");
-    let said = [grab.finish(), enc.finish()].into_iter().filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" / ");
+    let said = [grab.finish(), enc.finish()]
+        .into_iter()
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join(" / ");
     if said.is_empty() {
         why.to_string()
     } else {
@@ -649,7 +913,11 @@ impl Proc {
                 }
             })
         });
-        Ok(Proc { child, said, reader })
+        Ok(Proc {
+            child,
+            said,
+            reader,
+        })
     }
 
     /// Stopped: its last words.
@@ -703,7 +971,8 @@ fn plane(src: &[u8], out: &mut [u8], pw: usize, ph: usize, first: usize, r: (f64
     let cols: Vec<(usize, u32)> = (0..pw)
         .map(|ox| {
             // Inside the rectangle (its edges not mixed with what is beside).
-            let x = (rx + (ox as f64 + 0.5) * sx - 0.5).clamp(rx, (rx + rw - 1.0).min((pw - 1) as f64));
+            let x =
+                (rx + (ox as f64 + 0.5) * sx - 0.5).clamp(rx, (rx + rw - 1.0).min((pw - 1) as f64));
             (x as usize, ((x - x.floor()) * 256.0) as u32)
         })
         .collect();
@@ -742,7 +1011,13 @@ impl Cdp {
         self.call_within(method, params, of_page, 10).await
     }
 
-    async fn call_within(&self, method: &str, params: Value, of_page: bool, secs: u64) -> Result<Value, String> {
+    async fn call_within(
+        &self,
+        method: &str,
+        params: Value,
+        of_page: bool,
+        secs: u64,
+    ) -> Result<Value, String> {
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let mut msg = json!({ "id": id, "method": method, "params": params });
         if of_page {
@@ -750,7 +1025,9 @@ impl Cdp {
         }
         let (tx, rx) = oneshot::channel();
         self.pending.lock().unwrap().insert(id, tx);
-        self.out.send(msg.to_string()).map_err(|_| "the browser is gone".to_string())?;
+        self.out
+            .send(msg.to_string())
+            .map_err(|_| "the browser is gone".to_string())?;
         match tokio::time::timeout(Duration::from_secs(secs), rx).await {
             Ok(Ok(r)) => r,
             _ => {
@@ -774,10 +1051,20 @@ async fn connect(port: u16, page: Arc<Page>) -> Result<Arc<Cdp>, String> {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     let ws_url = ws_url.ok_or("its DevTools do not answer")?;
-    let (ws, _) = tokio_tungstenite::connect_async(&ws_url).await.map_err(|e| e.to_string())?;
+    let (ws, _) = tokio_tungstenite::connect_async(&ws_url)
+        .await
+        .map_err(|e| e.to_string())?;
     let (mut sink, mut stream) = ws.split();
     let (tx, mut rx) = mpsc::unbounded_channel::<String>();
-    let cdp = Arc::new(Cdp { out: tx, next: AtomicU64::new(1), pending: Mutex::new(HashMap::new()), session: Mutex::new(String::new()), main: Mutex::new(String::new()), popups: Mutex::new(HashSet::new()), casting: Default::default() });
+    let cdp = Arc::new(Cdp {
+        out: tx,
+        next: AtomicU64::new(1),
+        pending: Mutex::new(HashMap::new()),
+        session: Mutex::new(String::new()),
+        main: Mutex::new(String::new()),
+        popups: Mutex::new(HashSet::new()),
+        casting: Default::default(),
+    });
     tokio::spawn(async move {
         while let Some(m) = rx.recv().await {
             if sink.send(Message::text(m)).await.is_err() {
@@ -790,7 +1077,9 @@ async fn connect(port: u16, page: Arc<Page>) -> Result<Arc<Cdp>, String> {
     tokio::spawn(async move {
         while let Some(Ok(m)) = stream.next().await {
             let Message::Text(t) = m else { continue };
-            let Ok(v) = serde_json::from_str::<Value>(&t) else { continue };
+            let Ok(v) = serde_json::from_str::<Value>(&t) else {
+                continue;
+            };
             if let Some(id) = v["id"].as_u64() {
                 if let Some(tx) = reader.pending.lock().unwrap().remove(&id) {
                     let r = match v.get("error") {
@@ -811,11 +1100,33 @@ async fn connect(port: u16, page: Arc<Page>) -> Result<Arc<Cdp>, String> {
     let mut found = false;
     for _ in 0..10 {
         let targets = cdp.call("Target.getTargets", json!({}), false).await?;
-        let pages: Vec<String> = targets["targetInfos"].as_array().map(|t| t.iter().filter(|x| x["type"] == "page").filter_map(|x| x["targetId"].as_str().map(String::from)).collect()).unwrap_or_default();
+        let pages: Vec<String> = targets["targetInfos"]
+            .as_array()
+            .map(|t| {
+                t.iter()
+                    .filter(|x| x["type"] == "page")
+                    .filter_map(|x| x["targetId"].as_str().map(String::from))
+                    .collect()
+            })
+            .unwrap_or_default();
         for id in pages.into_iter().rev() {
-            let Ok(attached) = cdp.call_within("Target.attachToTarget", json!({ "targetId": id, "flatten": true }), false, 3).await else { continue };
+            let Ok(attached) = cdp
+                .call_within(
+                    "Target.attachToTarget",
+                    json!({ "targetId": id, "flatten": true }),
+                    false,
+                    3,
+                )
+                .await
+            else {
+                continue;
+            };
             *cdp.session.lock().unwrap() = attached["sessionId"].as_str().unwrap_or("").to_string();
-            if cdp.call_within("Page.enable", json!({}), true, 3).await.is_ok() {
+            if cdp
+                .call_within("Page.enable", json!({}), true, 3)
+                .await
+                .is_ok()
+            {
                 *cdp.main.lock().unwrap() = id;
                 found = true;
                 break;
@@ -830,10 +1141,31 @@ async fn connect(port: u16, page: Arc<Page>) -> Result<Arc<Cdp>, String> {
         return Err("its page does not answer".into());
     }
     // Every request of the page watched: none to the server itself or its network.
-    cdp.call("Fetch.enable", json!({ "patterns": [{ "urlPattern": "*" }] }), true).await.map_err(|e| format!("its requests cannot be watched: {e}"))?;
-    cdp.call("Target.setDiscoverTargets", json!({ "discover": true }), false).await?;
-    if let Ok(r) = cdp.call("Runtime.evaluate", json!({ "expression": "location.href", "returnByValue": true }), true).await {
-        if let Some(u) = r["result"]["value"].as_str().filter(|u| u.starts_with("http")) {
+    cdp.call(
+        "Fetch.enable",
+        json!({ "patterns": [{ "urlPattern": "*" }] }),
+        true,
+    )
+    .await
+    .map_err(|e| format!("its requests cannot be watched: {e}"))?;
+    cdp.call(
+        "Target.setDiscoverTargets",
+        json!({ "discover": true }),
+        false,
+    )
+    .await?;
+    if let Ok(r) = cdp
+        .call(
+            "Runtime.evaluate",
+            json!({ "expression": "location.href", "returnByValue": true }),
+            true,
+        )
+        .await
+    {
+        if let Some(u) = r["result"]["value"]
+            .as_str()
+            .filter(|u| u.starts_with("http"))
+        {
             *page.url.lock().unwrap() = u.to_string();
         }
     }
@@ -844,7 +1176,9 @@ async fn connect(port: u16, page: Arc<Page>) -> Result<Arc<Cdp>, String> {
 async fn event(page: &Arc<Page>, cdp: &Arc<Cdp>, method: &str, p: &Value) {
     match method {
         // The page's address changed: kept (the source starts again on it).
-        "Page.frameNavigated" if p["frame"]["parentId"].is_null() => moved(page, p["frame"]["url"].as_str().unwrap_or("")),
+        "Page.frameNavigated" if p["frame"]["parentId"].is_null() => {
+            moved(page, p["frame"]["url"].as_str().unwrap_or(""))
+        }
         "Page.navigatedWithinDocument" => moved(page, p["url"].as_str().unwrap_or("")),
         // A request of the page: let through, or refused when it goes to the server's network.
         "Fetch.requestPaused" => {
@@ -853,22 +1187,48 @@ async fn event(page: &Arc<Page>, cdp: &Arc<Cdp>, method: &str, p: &Value) {
             let url = p["request"]["url"].as_str().unwrap_or("").to_string();
             tokio::spawn(async move {
                 let _ = match reachable(&page, &url).await {
-                    Ok(()) => c.call("Fetch.continueRequest", json!({ "requestId": id }), true).await,
+                    Ok(()) => {
+                        c.call("Fetch.continueRequest", json!({ "requestId": id }), true)
+                            .await
+                    }
                     Err(why) => {
-                        tracing::warn!("{}: request refused ({why}): {}", page.name, crate::recorder::only_host(&url));
-                        c.call("Fetch.failRequest", json!({ "requestId": id, "errorReason": "AccessDenied" }), true).await
+                        tracing::warn!(
+                            "{}: request refused ({why}): {}",
+                            page.name,
+                            crate::recorder::only_host(&url)
+                        );
+                        c.call(
+                            "Fetch.failRequest",
+                            json!({ "requestId": id, "errorReason": "AccessDenied" }),
+                            true,
+                        )
+                        .await
                     }
                 };
             });
         }
         // Its main frame loading (the page's own frames load too, said by their own id).
-        "Page.frameStartedLoading" if p["frameId"].as_str() == Some(cdp.main.lock().unwrap().as_str()) => page.loading.store(true, Ordering::Relaxed),
-        "Page.frameStoppedLoading" if p["frameId"].as_str() == Some(cdp.main.lock().unwrap().as_str()) => {
+        "Page.frameStartedLoading"
+            if p["frameId"].as_str() == Some(cdp.main.lock().unwrap().as_str()) =>
+        {
+            page.loading.store(true, Ordering::Relaxed)
+        }
+        "Page.frameStoppedLoading"
+            if p["frameId"].as_str() == Some(cdp.main.lock().unwrap().as_str()) =>
+        {
             page.loading.store(false, Ordering::Relaxed);
             // Its title, as the page wrote it (the target's own says its address until then).
             let (page, c) = (page.clone(), cdp.clone());
             tokio::spawn(async move {
-                if let Ok(r) = c.call_within("Runtime.evaluate", json!({ "expression": "document.title", "returnByValue": true }), true, 2).await {
+                if let Ok(r) = c
+                    .call_within(
+                        "Runtime.evaluate",
+                        json!({ "expression": "document.title", "returnByValue": true }),
+                        true,
+                        2,
+                    )
+                    .await
+                {
                     if let Some(t) = r["result"]["value"].as_str() {
                         *page.title.lock().unwrap() = t.trim().chars().take(200).collect();
                     }
@@ -876,7 +1236,9 @@ async fn event(page: &Arc<Page>, cdp: &Arc<Cdp>, method: &str, p: &Value) {
             });
         }
         // A title the page changes later (the target says it, or its address while it has none).
-        "Target.targetInfoChanged" if p["targetInfo"]["targetId"].as_str() == Some(cdp.main.lock().unwrap().as_str()) => {
+        "Target.targetInfoChanged"
+            if p["targetInfo"]["targetId"].as_str() == Some(cdp.main.lock().unwrap().as_str()) =>
+        {
             let t = p["targetInfo"]["title"].as_str().unwrap_or("");
             let url = p["targetInfo"]["url"].as_str().unwrap_or("");
             if !t.is_empty() && !url.contains(t) && !page.loading.load(Ordering::Relaxed) {
@@ -906,9 +1268,17 @@ async fn event(page: &Arc<Page>, cdp: &Arc<Cdp>, method: &str, p: &Value) {
                 cdp.popups.lock().unwrap().remove(&id);
                 let c = cdp.clone();
                 tokio::spawn(async move {
-                    let _ = c.call("Target.closeTarget", json!({ "targetId": id }), false).await;
+                    let _ = c
+                        .call("Target.closeTarget", json!({ "targetId": id }), false)
+                        .await;
                     let _ = c.call("Page.navigate", json!({ "url": url }), true).await;
-                    let _ = c.call("Target.activateTarget", json!({ "targetId": c.main.lock().unwrap().clone() }), false).await;
+                    let _ = c
+                        .call(
+                            "Target.activateTarget",
+                            json!({ "targetId": c.main.lock().unwrap().clone() }),
+                            false,
+                        )
+                        .await;
                 });
             }
         }
@@ -926,7 +1296,11 @@ fn host_of(url: &str) -> Option<(String, u16, bool)> {
         "https" | "wss" => 443,
         _ => return Some((String::new(), 0, false)),
     };
-    let host = uri.host()?.trim_start_matches('[').trim_end_matches(']').to_ascii_lowercase();
+    let host = uri
+        .host()?
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .to_ascii_lowercase();
     Some((host, uri.port_u16().unwrap_or(port), true))
 }
 
@@ -935,26 +1309,53 @@ fn host_of(url: &str) -> Option<(String, u16, bool)> {
 /// contents (data:, blob:, about:) need no network; any other kind (file:, chrome:…) is refused.
 async fn reachable(page: &Page, url: &str) -> Result<(), String> {
     let low = url.trim_start().to_ascii_lowercase();
-    if ["data:", "blob:", "about:"].iter().any(|k| low.starts_with(k)) {
+    if ["data:", "blob:", "about:"]
+        .iter()
+        .any(|k| low.starts_with(k))
+    {
         return Ok(());
     }
-    let Some((host, port, net)) = host_of(url) else { return Err("this address is not valid".into()) };
+    let Some((host, port, net)) = host_of(url) else {
+        return Err("this address is not valid".into());
+    };
     if !net {
         return Err("only http:// and https:// addresses".into());
     }
-    if page.home.as_ref().is_some_and(|(h, p)| *h == host && *p == port) {
+    if page
+        .home
+        .as_ref()
+        .is_some_and(|(h, p)| *h == host && *p == port)
+    {
         return Ok(());
     }
-    let host = if host.contains(':') { format!("[{host}]:{port}") } else { format!("{host}:{port}") };
+    let host = if host.contains(':') {
+        format!("[{host}]:{port}")
+    } else {
+        format!("{host}:{port}")
+    };
     if let Some((at, ok)) = page.hosts.lock().unwrap().get(&host) {
         if at.elapsed() < Duration::from_secs(60) {
-            return if *ok { Ok(()) } else { Err("an address of the server or of its network".into()) };
+            return if *ok {
+                Ok(())
+            } else {
+                Err("an address of the server or of its network".into())
+            };
         }
     }
-    let addrs: Vec<_> = tokio::net::lookup_host(host.as_str()).await.map_err(|_| format!("unknown address: {host}"))?.collect();
+    let addrs: Vec<_> = tokio::net::lookup_host(host.as_str())
+        .await
+        .map_err(|_| format!("unknown address: {host}"))?
+        .collect();
     let ok = !addrs.is_empty() && !addrs.iter().any(|a| crate::guard::inner_ip(a.ip()));
-    page.hosts.lock().unwrap().insert(host, (Instant::now(), ok));
-    if ok { Ok(()) } else { Err("an address of the server or of its network".into()) }
+    page.hosts
+        .lock()
+        .unwrap()
+        .insert(host, (Instant::now(), ok));
+    if ok {
+        Ok(())
+    } else {
+        Err("an address of the server or of its network".into())
+    }
 }
 
 fn moved(page: &Page, url: &str) {
@@ -971,7 +1372,14 @@ async fn cast(page: Arc<Page>, cdp: Arc<Cdp>) {
         if wanted != cdp.casting.load(Ordering::Relaxed) {
             let r = if wanted {
                 // A picture at once (a still page sends none until it changes), then each change.
-                if let Ok(shot) = cdp.call("Page.captureScreenshot", json!({ "format": "jpeg", "quality": 70 }), true).await {
+                if let Ok(shot) = cdp
+                    .call(
+                        "Page.captureScreenshot",
+                        json!({ "format": "jpeg", "quality": 70 }),
+                        true,
+                    )
+                    .await
+                {
                     if let Some(data) = shot["data"].as_str().and_then(base64_decode) {
                         page.shown(Bytes::from(data));
                     }
@@ -991,8 +1399,15 @@ async fn cast(page: Arc<Page>, cdp: Arc<Cdp>) {
 /// A JSON answer of the browser's HTTP side (its address, its pages): read to its length (it
 /// keeps the connection open).
 async fn http_json(port: u16, path: &str) -> Result<Value, String> {
-    let mut s = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.map_err(|e| e.to_string())?;
-    s.write_all(format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n").as_bytes()).await.map_err(|e| e.to_string())?;
+    let mut s = tokio::net::TcpStream::connect(("127.0.0.1", port))
+        .await
+        .map_err(|e| e.to_string())?;
+    s.write_all(
+        format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n")
+            .as_bytes(),
+    )
+    .await
+    .map_err(|e| e.to_string())?;
     let read = async {
         let mut buf = Vec::new();
         let mut chunk = [0u8; 4096];
@@ -1004,7 +1419,11 @@ async fn http_json(port: u16, path: &str) -> Result<Value, String> {
             buf.extend_from_slice(&chunk[..n]);
             let text = String::from_utf8_lossy(&buf);
             if let Some((head, body)) = text.split_once("\r\n\r\n") {
-                let len = head.lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").and_then(|v| v.trim().parse::<usize>().ok()));
+                let len = head.lines().find_map(|l| {
+                    l.to_ascii_lowercase()
+                        .strip_prefix("content-length:")
+                        .and_then(|v| v.trim().parse::<usize>().ok())
+                });
                 if len.is_some_and(|len| body.len() >= len) {
                     break;
                 }
@@ -1012,7 +1431,9 @@ async fn http_json(port: u16, path: &str) -> Result<Value, String> {
         }
         Ok::<Vec<u8>, String>(buf)
     };
-    let buf = tokio::time::timeout(Duration::from_secs(3), read).await.map_err(|_| "timeout".to_string())??;
+    let buf = tokio::time::timeout(Duration::from_secs(3), read)
+        .await
+        .map_err(|_| "timeout".to_string())??;
     let text = String::from_utf8_lossy(&buf);
     let body = text.split_once("\r\n\r\n").map(|x| x.1).ok_or("no body")?;
     serde_json::from_str(body).map_err(|e| e.to_string())
@@ -1045,18 +1466,34 @@ fn page_of(s: &Shared, id: &str) -> ApiResult<Arc<Page>> {
     if rec.config().protocol != Protocol::Page {
         return Err(bad("this source is not a web page"));
     }
-    pages().and_then(|p| p.get(id)).ok_or_else(|| bad("the page is not open: start the source"))
+    pages()
+        .and_then(|p| p.get(id))
+        .ok_or_else(|| bad("the page is not open: start the source"))
 }
 
-async fn read(State(s): State<Shared>, CurrentUser(me): CurrentUser, UrlPath(id): UrlPath<String>) -> ApiResult<Json<Value>> {
+async fn read(
+    State(s): State<Shared>,
+    CurrentUser(me): CurrentUser,
+    UrlPath(id): UrlPath<String>,
+) -> ApiResult<Json<Value>> {
     require(me.can("stream.access") || me.can("cut.view"))?;
     let rec = s.recorders.get(&id).ok_or_else(|| not_found("recorder"))?;
     let c = rec.config();
-    let f = Format::parse(&c.video_mode).unwrap_or(Format { width: 1920, height: 1080, interlaced: false, num: 25, den: 1 });
+    let f = Format::parse(&c.video_mode).unwrap_or(Format {
+        width: 1920,
+        height: 1080,
+        interlaced: false,
+        num: 25,
+        den: 1,
+    });
     Ok(Json(match pages().and_then(|p| p.get(&id)) {
-        Some(p) => json!({ "running": p.cdp.lock().unwrap().is_some(), "url": *p.url.lock().unwrap(), "title": *p.title.lock().unwrap(), "loading": p.loading.load(Ordering::Relaxed), "crop": *p.crop.lock().unwrap(), "width": p.w, "height": p.h }),
+        Some(p) => {
+            json!({ "running": p.cdp.lock().unwrap().is_some(), "url": *p.url.lock().unwrap(), "title": *p.title.lock().unwrap(), "loading": p.loading.load(Ordering::Relaxed), "crop": *p.crop.lock().unwrap(), "width": p.w, "height": p.h })
+        }
         None => {
-            let saved: Saved = crate::paths::read_json(&s.data_dir.join("pages").join(&id).join("state.json")).unwrap_or_default();
+            let saved: Saved =
+                crate::paths::read_json(&s.data_dir.join("pages").join(&id).join("state.json"))
+                    .unwrap_or_default();
             json!({ "running": false, "url": saved.url, "crop": saved.crop, "width": f.width, "height": f.height })
         }
     }))
@@ -1069,7 +1506,12 @@ struct Go {
 
 /// Opens an address (http or https only: the server's files and the browser's own pages stay
 /// out of reach).
-async fn go(State(s): State<Shared>, CurrentUser(me): CurrentUser, UrlPath(id): UrlPath<String>, Json(g): Json<Go>) -> ApiResult<Json<Value>> {
+async fn go(
+    State(s): State<Shared>,
+    CurrentUser(me): CurrentUser,
+    UrlPath(id): UrlPath<String>,
+    Json(g): Json<Go>,
+) -> ApiResult<Json<Value>> {
     require(may(&me))?;
     let page = page_of(&s, &id)?;
     let mut url = g.url.trim().to_string();
@@ -1077,13 +1519,27 @@ async fn go(State(s): State<Shared>, CurrentUser(me): CurrentUser, UrlPath(id): 
         url = format!("https://{url}");
     }
     let low = url.to_ascii_lowercase();
-    if !(low.starts_with("http://") || low.starts_with("https://")) || url.chars().any(char::is_whitespace) {
+    if !(low.starts_with("http://") || low.starts_with("https://"))
+        || url.chars().any(char::is_whitespace)
+    {
         return Err(bad("the address is http:// or https://"));
     }
     reachable(&page, &url).await.map_err(bad)?;
-    let cdp = page.cdp.lock().unwrap().clone().ok_or_else(|| bad("the page is starting: again in a moment"))?;
-    cdp.call("Page.navigate", json!({ "url": url }), true).await.map_err(bad)?;
-    tracing::info!("{} opens {} in {}", me.username, crate::recorder::only_host(&url), page.name);
+    let cdp = page
+        .cdp
+        .lock()
+        .unwrap()
+        .clone()
+        .ok_or_else(|| bad("the page is starting: again in a moment"))?;
+    cdp.call("Page.navigate", json!({ "url": url }), true)
+        .await
+        .map_err(bad)?;
+    tracing::info!(
+        "{} opens {} in {}",
+        me.username,
+        crate::recorder::only_host(&url),
+        page.name
+    );
     Ok(Json(json!({ "url": url })))
 }
 
@@ -1092,13 +1548,37 @@ struct Nav {
     action: String,
 }
 
-async fn nav(State(s): State<Shared>, CurrentUser(me): CurrentUser, UrlPath(id): UrlPath<String>, Json(n): Json<Nav>) -> ApiResult<StatusCode> {
+async fn nav(
+    State(s): State<Shared>,
+    CurrentUser(me): CurrentUser,
+    UrlPath(id): UrlPath<String>,
+    Json(n): Json<Nav>,
+) -> ApiResult<StatusCode> {
     require(may(&me))?;
     let page = page_of(&s, &id)?;
-    let cdp = page.cdp.lock().unwrap().clone().ok_or_else(|| bad("the page is starting: again in a moment"))?;
+    let cdp = page
+        .cdp
+        .lock()
+        .unwrap()
+        .clone()
+        .ok_or_else(|| bad("the page is starting: again in a moment"))?;
     let r = match n.action.as_str() {
-        "back" => cdp.call("Runtime.evaluate", json!({ "expression": "history.back()" }), true).await,
-        "forward" => cdp.call("Runtime.evaluate", json!({ "expression": "history.forward()" }), true).await,
+        "back" => {
+            cdp.call(
+                "Runtime.evaluate",
+                json!({ "expression": "history.back()" }),
+                true,
+            )
+            .await
+        }
+        "forward" => {
+            cdp.call(
+                "Runtime.evaluate",
+                json!({ "expression": "history.forward()" }),
+                true,
+            )
+            .await
+        }
         "reload" => cdp.call("Page.reload", json!({}), true).await,
         "stop" => cdp.call("Page.stopLoading", json!({}), true).await,
         _ => return Err(bad("back, forward, reload or stop")),
@@ -1107,7 +1587,12 @@ async fn nav(State(s): State<Shared>, CurrentUser(me): CurrentUser, UrlPath(id):
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn set_crop(State(s): State<Shared>, CurrentUser(me): CurrentUser, UrlPath(id): UrlPath<String>, Json(c): Json<Crop>) -> ApiResult<Json<Crop>> {
+async fn set_crop(
+    State(s): State<Shared>,
+    CurrentUser(me): CurrentUser,
+    UrlPath(id): UrlPath<String>,
+    Json(c): Json<Crop>,
+) -> ApiResult<Json<Crop>> {
     require(may(&me))?;
     let page = page_of(&s, &id)?;
     if ![c.x, c.y, c.w].iter().all(|v| v.is_finite()) {
@@ -1116,7 +1601,15 @@ async fn set_crop(State(s): State<Shared>, CurrentUser(me): CurrentUser, UrlPath
     let c = clamp(c, page.w, page.h);
     *page.crop.lock().unwrap() = c;
     page.save();
-    tracing::info!("{} reframes {}: {}×{} at {}, {}", me.username, page.name, c.w, (c.w * 9.0 / 16.0).round(), c.x, c.y);
+    tracing::info!(
+        "{} reframes {}: {}×{} at {}, {}",
+        me.username,
+        page.name,
+        c.w,
+        (c.w * 9.0 / 16.0).round(),
+        c.x,
+        c.y
+    );
     Ok(Json(c))
 }
 
@@ -1166,17 +1659,36 @@ struct Inputs {
 const CURSOR_AT: &str = "(() => { const e = document.elementFromPoint(__X__, __Y__); if (!e) return 'default'; let c = getComputedStyle(e).cursor; if (c === 'auto') c = e.closest('input:not([type=button]):not([type=submit]):not([type=checkbox]):not([type=radio]), textarea, [contenteditable=\"\"], [contenteditable=\"true\"]') ? 'text' : 'default'; return c; })()";
 
 /// What is done in the page; answers the pointer's look where the mouse is now.
-async fn input(State(s): State<Shared>, CurrentUser(me): CurrentUser, UrlPath(id): UrlPath<String>, Json(i): Json<Inputs>) -> ApiResult<Json<Value>> {
+async fn input(
+    State(s): State<Shared>,
+    CurrentUser(me): CurrentUser,
+    UrlPath(id): UrlPath<String>,
+    Json(i): Json<Inputs>,
+) -> ApiResult<Json<Value>> {
     require(may(&me))?;
     let page = page_of(&s, &id)?;
-    let cdp = page.cdp.lock().unwrap().clone().ok_or_else(|| bad("the page is starting: again in a moment"))?;
+    let cdp = page
+        .cdp
+        .lock()
+        .unwrap()
+        .clone()
+        .ok_or_else(|| bad("the page is starting: again in a moment"))?;
     let mut pointer = None;
     for e in i.events.into_iter().take(200) {
         if let Input::Mouse { x, y, .. } = &e {
             pointer = Some((*x, *y));
         }
         let (method, params) = match e {
-            Input::Mouse { r#type, x, y, button, clicks, dx, dy, mods } => {
+            Input::Mouse {
+                r#type,
+                x,
+                y,
+                button,
+                clicks,
+                dx,
+                dy,
+                mods,
+            } => {
                 let t = match r#type.as_str() {
                     "down" => "mousePressed",
                     "up" => "mouseReleased",
@@ -1184,19 +1696,48 @@ async fn input(State(s): State<Shared>, CurrentUser(me): CurrentUser, UrlPath(id
                     _ => "mouseMoved",
                 };
                 let button = if button.is_empty() { "none" } else { &button };
-                ("Input.dispatchMouseEvent", json!({ "type": t, "x": x, "y": y, "button": button, "clickCount": clicks, "deltaX": dx, "deltaY": dy, "modifiers": mods }))
+                (
+                    "Input.dispatchMouseEvent",
+                    json!({ "type": t, "x": x, "y": y, "button": button, "clickCount": clicks, "deltaX": dx, "deltaY": dy, "modifiers": mods }),
+                )
             }
-            Input::Key { r#type, key, code, text, key_code, mods } => {
-                let t = if r#type == "up" { "keyUp" } else if text.is_empty() { "rawKeyDown" } else { "keyDown" };
-                ("Input.dispatchKeyEvent", json!({ "type": t, "key": key, "code": code, "text": text, "unmodifiedText": text, "windowsVirtualKeyCode": key_code, "nativeVirtualKeyCode": key_code, "modifiers": mods }))
+            Input::Key {
+                r#type,
+                key,
+                code,
+                text,
+                key_code,
+                mods,
+            } => {
+                let t = if r#type == "up" {
+                    "keyUp"
+                } else if text.is_empty() {
+                    "rawKeyDown"
+                } else {
+                    "keyDown"
+                };
+                (
+                    "Input.dispatchKeyEvent",
+                    json!({ "type": t, "key": key, "code": code, "text": text, "unmodifiedText": text, "windowsVirtualKeyCode": key_code, "nativeVirtualKeyCode": key_code, "modifiers": mods }),
+                )
             }
         };
         let _ = cdp.call(method, params, true).await;
     }
     let mut cursor = Value::Null;
     if let Some((x, y)) = pointer {
-        let expr = CURSOR_AT.replace("__X__", &format!("{x:.0}")).replace("__Y__", &format!("{y:.0}"));
-        if let Ok(r) = cdp.call_within("Runtime.evaluate", json!({ "expression": expr, "returnByValue": true }), true, 1).await {
+        let expr = CURSOR_AT
+            .replace("__X__", &format!("{x:.0}"))
+            .replace("__Y__", &format!("{y:.0}"));
+        if let Ok(r) = cdp
+            .call_within(
+                "Runtime.evaluate",
+                json!({ "expression": expr, "returnByValue": true }),
+                true,
+                1,
+            )
+            .await
+        {
             let c = r["result"]["value"].as_str().unwrap_or("default");
             // A plain CSS cursor name only (never a url() of the page).
             if c.chars().all(|ch| ch.is_ascii_lowercase() || ch == '-') && c.len() < 20 {
@@ -1208,24 +1749,42 @@ async fn input(State(s): State<Shared>, CurrentUser(me): CurrentUser, UrlPath(id
 }
 
 /// The page as it is now, as its pictures change (MJPEG: an image element shows it).
-async fn live(State(s): State<Shared>, CurrentUser(me): CurrentUser, UrlPath(id): UrlPath<String>) -> ApiResult<Response> {
+async fn live(
+    State(s): State<Shared>,
+    CurrentUser(me): CurrentUser,
+    UrlPath(id): UrlPath<String>,
+) -> ApiResult<Response> {
     require(me.can("stream.access") || me.can("cut.view"))?;
     let page = page_of(&s, &id)?;
     let rx = page.frames.subscribe();
     // The last picture at once: the view is never black while the page does not move.
     let first = page.last.lock().unwrap().clone();
     let part = |jpeg: &Bytes| {
-        let mut part = format!("--frame\r\nContent-Type: image/jpeg\r\nContent-Length: {}\r\n\r\n", jpeg.len()).into_bytes();
+        let mut part = format!(
+            "--frame\r\nContent-Type: image/jpeg\r\nContent-Length: {}\r\n\r\n",
+            jpeg.len()
+        )
+        .into_bytes();
         part.extend_from_slice(jpeg);
         part.extend_from_slice(b"\r\n");
         Bytes::from(part)
     };
-    let head = futures_util::stream::iter(first.as_ref().map(part).into_iter().map(Ok::<Bytes, std::io::Error>));
+    let head = futures_util::stream::iter(
+        first
+            .as_ref()
+            .map(part)
+            .into_iter()
+            .map(Ok::<Bytes, std::io::Error>),
+    );
     let stream = futures_util::stream::unfold(rx, |mut rx| async move {
         loop {
             match rx.recv().await {
                 Ok(jpeg) => {
-                    let mut part = format!("--frame\r\nContent-Type: image/jpeg\r\nContent-Length: {}\r\n\r\n", jpeg.len()).into_bytes();
+                    let mut part = format!(
+                        "--frame\r\nContent-Type: image/jpeg\r\nContent-Length: {}\r\n\r\n",
+                        jpeg.len()
+                    )
+                    .into_bytes();
                     part.extend_from_slice(&jpeg);
                     part.extend_from_slice(b"\r\n");
                     return Some((Ok::<Bytes, std::io::Error>(Bytes::from(part)), rx));
@@ -1236,8 +1795,12 @@ async fn live(State(s): State<Shared>, CurrentUser(me): CurrentUser, UrlPath(id)
         }
     });
     let mut r = Response::new(Body::from_stream(head.chain(stream)));
-    r.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("multipart/x-mixed-replace; boundary=frame"));
-    r.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    r.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("multipart/x-mixed-replace; boundary=frame"),
+    );
+    r.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     Ok(r)
 }
 
@@ -1247,17 +1810,62 @@ mod tests {
 
     #[test]
     fn frames_kept_inside() {
-        let c = clamp(Crop { x: 1800.0, y: -5.0, w: 3000.0 }, 1920, 1080);
-        assert_eq!(c, Crop { x: 0.0, y: 0.0, w: 1920.0 });
-        let c = clamp(Crop { x: 1800.0, y: 900.0, w: 960.0 }, 1920, 1080);
-        assert_eq!(c, Crop { x: 960.0, y: 540.0, w: 960.0 });
-        assert_eq!(clamp(Crop { x: 0.0, y: 0.0, w: 10.0 }, 1920, 1080).w, 480.0);
+        let c = clamp(
+            Crop {
+                x: 1800.0,
+                y: -5.0,
+                w: 3000.0,
+            },
+            1920,
+            1080,
+        );
+        assert_eq!(
+            c,
+            Crop {
+                x: 0.0,
+                y: 0.0,
+                w: 1920.0
+            }
+        );
+        let c = clamp(
+            Crop {
+                x: 1800.0,
+                y: 900.0,
+                w: 960.0,
+            },
+            1920,
+            1080,
+        );
+        assert_eq!(
+            c,
+            Crop {
+                x: 960.0,
+                y: 540.0,
+                w: 960.0
+            }
+        );
+        assert_eq!(
+            clamp(
+                Crop {
+                    x: 0.0,
+                    y: 0.0,
+                    w: 10.0
+                },
+                1920,
+                1080
+            )
+            .w,
+            480.0
+        );
     }
 
     #[test]
     fn xorg_at_the_page_rate() {
         let c = xorg_conf(1920, 1080, (25, 1));
-        assert!(c.contains(r#"Modeline "page" 61.875 1920 2008 2052 2200 1080 1084 1089 1125"#), "{c}");
+        assert!(
+            c.contains(r#"Modeline "page" 61.875 1920 2008 2052 2200 1080 1084 1089 1125"#),
+            "{c}"
+        );
         assert!(xorg_conf(1280, 720, (60000, 1001)).contains(r#"Modeline "page" 71.532 1280"#));
     }
 
@@ -1272,11 +1880,41 @@ mod tests {
             }
         }
         let mut dst = vec![0u8; src.len()];
-        reframe(&src, &mut dst, w, h, Crop { x: 0.0, y: 0.0, w: 16.0 });
+        reframe(
+            &src,
+            &mut dst,
+            w,
+            h,
+            Crop {
+                x: 0.0,
+                y: 0.0,
+                w: 16.0,
+            },
+        );
         assert_eq!(dst, src);
-        reframe(&src, &mut dst, w, h, Crop { x: 8.0, y: 0.0, w: 8.0 });
+        reframe(
+            &src,
+            &mut dst,
+            w,
+            h,
+            Crop {
+                x: 8.0,
+                y: 0.0,
+                w: 8.0,
+            },
+        );
         assert!(dst[..w * h].iter().all(|&v| v == 200), "{:?}", &dst[..w]);
-        reframe(&src, &mut dst, w, h, Crop { x: 0.0, y: 0.0, w: 8.0 });
+        reframe(
+            &src,
+            &mut dst,
+            w,
+            h,
+            Crop {
+                x: 0.0,
+                y: 0.0,
+                w: 8.0,
+            },
+        );
         assert!(dst[..w * h].iter().all(|&v| v == 10));
     }
 }

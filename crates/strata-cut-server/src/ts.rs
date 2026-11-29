@@ -22,7 +22,12 @@ impl Seen {
 
     /// Its audio tracks that sent something since `since`: their number (in order) and PID.
     pub fn heard(&self, since: i64) -> Vec<(usize, u16)> {
-        self.tracks.iter().enumerate().filter(|(_, t)| t.1 >= since).map(|(k, t)| (k, t.0)).collect()
+        self.tracks
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| t.1 >= since)
+            .map(|(k, t)| (k, t.0))
+            .collect()
     }
 
     /// It has a picture.
@@ -80,7 +85,8 @@ impl Seen {
             self.section.extend_from_slice(&p[i..]);
         }
         let s = &self.section;
-        let whole = s.len() >= 3 && s.len() >= 3 + (((usize::from(s[1]) & 0x0f) << 8) | usize::from(s[2]));
+        let whole =
+            s.len() >= 3 && s.len() >= 3 + (((usize::from(s[1]) & 0x0f) << 8) | usize::from(s[2]));
         if !whole {
             return;
         }
@@ -89,7 +95,10 @@ impl Seen {
             self.read = true;
             self.video = video;
             let old = std::mem::take(&mut self.tracks);
-            self.tracks = pids.into_iter().map(|pid| old.iter().find(|t| t.0 == pid).copied().unwrap_or((pid, 0))).collect();
+            self.tracks = pids
+                .into_iter()
+                .map(|pid| old.iter().find(|t| t.0 == pid).copied().unwrap_or((pid, 0)))
+                .collect();
         }
     }
 }
@@ -99,7 +108,8 @@ fn pat_pmt(s: &[u8]) -> Option<u16> {
     if s.len() < 8 || s[0] != 0 {
         return None;
     }
-    let len = (((usize::from(s[1]) & 0x0f) << 8) | usize::from(s[2])).min(s.len().saturating_sub(3));
+    let len =
+        (((usize::from(s[1]) & 0x0f) << 8) | usize::from(s[2])).min(s.len().saturating_sub(3));
     let mut i = 8;
     while i + 4 <= 3 + len.saturating_sub(4) {
         let prog = (u16::from(s[i]) << 8) | u16::from(s[i + 1]);
@@ -131,7 +141,21 @@ fn pmt_audio(s: &[u8]) -> Option<(Vec<u16>, bool)> {
             out.push(pid);
         }
         // MPEG-1/2, MPEG-4, H.264, H.265, H.266, AVS2/3, VC-1, Dirac, JPEG XS.
-        video |= matches!(kind, 0x01 | 0x02 | 0x10 | 0x1b | 0x20 | 0x24 | 0x32 | 0x33 | 0x42 | 0xd2 | 0xd4 | 0xea | 0xd1);
+        video |= matches!(
+            kind,
+            0x01 | 0x02
+                | 0x10
+                | 0x1b
+                | 0x20
+                | 0x24
+                | 0x32
+                | 0x33
+                | 0x42
+                | 0xd2
+                | 0xd4
+                | 0xea
+                | 0xd1
+        );
         i += 5 + n;
     }
     Some((out, video))
@@ -149,7 +173,20 @@ fn is_audio(kind: u8, desc: &[u8]) -> bool {
                 let body = desc.get(i + 2..i + 2 + n).unwrap_or(&[]);
                 match tag {
                     0x6a | 0x7a | 0x7b => return true,
-                    0x05 if [&b"AC-3"[..], b"EAC3", b"BSSD", b"Opus", b"DTS1", b"DTS2", b"DTS3"].iter().any(|r| body.starts_with(r)) => return true,
+                    0x05 if [
+                        &b"AC-3"[..],
+                        b"EAC3",
+                        b"BSSD",
+                        b"Opus",
+                        b"DTS1",
+                        b"DTS2",
+                        b"DTS3",
+                    ]
+                    .iter()
+                    .any(|r| body.starts_with(r)) =>
+                    {
+                        return true
+                    }
                     _ => {}
                 }
                 i += 2 + n;
@@ -175,7 +212,9 @@ mod tests {
     #[test]
     fn tracks_read() {
         // PAT: programme 1 on PID 0x100.
-        let pat = [0x00, 0xb0, 13, 0, 1, 0xc1, 0, 0, 0, 1, 0xe1, 0x00, 0, 0, 0, 0];
+        let pat = [
+            0x00, 0xb0, 13, 0, 1, 0xc1, 0, 0, 0, 1, 0xe1, 0x00, 0, 0, 0, 0,
+        ];
         // PMT: video 0x101 (H.264), MP2 0x102, teletext 0x103, AC-3 in private data 0x104, AAC 0x105.
         let mut pmt = vec![0x02, 0xb0, 0, 0, 1, 0xc1, 0, 0, 0xe1, 0x01, 0xf0, 0];
         pmt.extend([0x1b, 0xe1, 0x01, 0xf0, 0]);
@@ -199,12 +238,18 @@ mod tests {
         s.packet(&a, 0);
         assert!(!s.read);
         s.packet(&b, 0);
-        assert_eq!(s.tracks.iter().map(|t| t.0).collect::<Vec<_>>(), vec![0x102, 0x104, 0x105]);
+        assert_eq!(
+            s.tracks.iter().map(|t| t.0).collect::<Vec<_>>(),
+            vec![0x102, 0x104, 0x105]
+        );
         let mut s = Seen::default();
         s.packet(&psi(0, &pat), 0);
         assert_eq!(s.pmt, Some(0x100));
         s.packet(&psi(0x100, &pmt), 0);
-        assert_eq!(s.tracks.iter().map(|t| t.0).collect::<Vec<_>>(), vec![0x102, 0x104, 0x105]);
+        assert_eq!(
+            s.tracks.iter().map(|t| t.0).collect::<Vec<_>>(),
+            vec![0x102, 0x104, 0x105]
+        );
         let es = |pid: u16| {
             let mut p = vec![0x47, (pid >> 8) as u8, pid as u8, 0x10];
             p.resize(188, 0);
