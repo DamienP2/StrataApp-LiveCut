@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect } from 'react';
-import { Ban, CalendarClock, CircleHelp, Clapperboard, Radio, Scissors, Settings } from 'lucide-react';
+import { Ban, CalendarClock, CircleHelp, Clapperboard, Scissors, Settings } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
 import { loadDisplayPrefs, useDisplayPrefs } from './displayPrefs';
 import { t, useLang } from './i18n';
@@ -16,7 +16,6 @@ import { FollowTip } from './ui/FollowTip';
 import { UserMenu } from './ui/UserMenu';
 import { SystemPage, visibleSystem } from './pages/SystemPage';
 
-const Streamer = lazy(() => import('./pages/Streamer').then((m) => ({ default: m.Streamer })));
 const Extract = lazy(() => import('./pages/Extract').then((m) => ({ default: m.Extract })));
 const Schedule = lazy(() => import('./pages/Schedule').then((m) => ({ default: m.Schedule })));
 const Clips = lazy(() => import('./pages/Clips').then((m) => ({ default: m.Clips })));
@@ -93,11 +92,9 @@ function Shell({ route }: { route: Route }) {
   const pages = {
     schedule: can.has(user, 'control.access'),
     extract: can.has(user, 'cut.access'),
-    streamer: can.has(user, 'stream.access'),
     clips: can.has(user, 'clips.access'),
   };
-  const home = pages.extract ? '/extract' : pages.schedule ? '/schedule' : pages.streamer ? '/streamer' : pages.clips ? '/clips' : '/help';
-  const streamer = pages.streamer;
+  const home = pages.extract ? '/extract' : pages.schedule ? '/schedule' : pages.clips ? '/clips' : '/help';
   // No page at all: a page that says so, nothing else (not the help).
   const nothing = !!user && !system && !Object.values(pages).some(Boolean);
   // Its rights changed (Système › Accès › Rôles): its account asked again.
@@ -133,14 +130,11 @@ function Shell({ route }: { route: Route }) {
     case 'help':
       page = <Help />;
       break;
-    case 'streamer':
-      page = streamer ? <Streamer source={route.source} /> : null;
-      break;
     default:
       page = null;
   }
   // The page's name, in the middle of the top bar.
-  const title = { schedule: t('Schedule'), extract: t('Extraction'), streamer: t('Streamer'), clips: t('Clips'), system: t('Settings'), help: t('Help') }[route.page as string] ?? '';
+  const title = { schedule: t('Schedule'), extract: t('Extraction'), clips: t('Clips'), system: t('Settings'), help: t('Help') }[route.page as string] ?? '';
   if (nothing) {
     page = (
       <div className="no-rights">
@@ -166,7 +160,6 @@ function Shell({ route }: { route: Route }) {
           <aside className="lc-rail" aria-label={t('Pages')}>
             {pages.schedule && <Tab on={route.page === 'schedule'} icon={<CalendarClock size={19} />} label={t('Schedule')} path="/schedule" />}
             {pages.extract && <Tab on={route.page === 'extract'} icon={<Scissors size={19} />} label={t('Extraction')} path="/extract" />}
-            {streamer && <Tab on={route.page === 'streamer'} icon={<Radio size={19} />} label={t('Streamer')} path="/streamer" />}
             {pages.clips && <Tab on={route.page === 'clips'} icon={<Clapperboard size={19} />} label={t('Clips')} path="/clips" count={extracting} />}
             <span className="spacer" />
             {system && (

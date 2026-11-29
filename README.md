@@ -1,8 +1,8 @@
 # Strata LiveCut
 
 Une appli de **Strata Core** : elle enregistre des sources en continu, en boucle (24 h par défaut,
-réglable par source : le plus ancien est effacé au fur et à mesure), en extrait des passages à
-l'image près et les diffuse en direct.
+réglable par source : le plus ancien est effacé au fur et à mesure) et en extrait des passages à
+l'image près. La diffusion en direct (l'ancien Streamer) est l'appli Strata Restream.
 
 C'est Strata Cut, branché au Core : l'application et son interface sont les mêmes ; ce que le Core
 gère pour toutes les applis en a été retiré.
@@ -20,9 +20,7 @@ gère pour toutes les applis en a été retiré.
 - **Extraits** : MP4 H.264 haute qualité + AAC, coupés sur l'image exacte, téléchargeables,
   partagés avec des groupes, envoyés vers des serveurs de fichiers (SMB, SFTP, FTP, WebDAV…).
 - **Programmation** : chaque source s'enregistre en continu, pendant ses créneaux, ou pas du tout.
-- **Streamer** : une source et son programme (image, incrustation, son mixé) diffusés en direct
-  vers des destinations (RTMP, RTMPS, SRT) ; le programme est écrit en MXL et chaque direct est une
-  sortie réseau du Core, qui l'encode et l'envoie. La diffusion ne touche jamais l'enregistrement.
+
 
 ## Réglages
 
@@ -40,7 +38,6 @@ groupe du Core peut faire (groupes, droits) ; le délai du direct affiché et la
   administrateur de LiveCut ; les autres ont ce que leurs groupes du Core reçoivent dans LiveCut
   (*Réglages › Accès* : droits, sources, serveurs de fichiers, destinations).
 - **Le matériel et la réception** : cartes DeckLink, NDI, ST 2110, flux réseau entrants.
-- **L'envoi des directs** : les sorties réseau du Core.
 - **La santé** : le journal (ce que LiveCut écrit sur sa sortie), les alertes (LiveCut déclare les
   siennes au Core : source perdue, image noire ou figée, silence, direct coupé, disque plein),
   les ressources du serveur.

@@ -12,7 +12,7 @@ use crate::{
 
 /// The rights, in the order shown, each with its part of the app, the clips' "theirs" / "the
 /// others'" (else empty), and what it lets do (English).
-pub static PERMS: [(&str, &str, &str, &str); 25] = [
+pub static PERMS: [(&str, &str, &str, &str); 21] = [
     ("control.access", "Schedule", "", "Access"),
     ("control.rec.start", "Schedule", "", "Start a recording"),
     ("control.rec.stop", "Schedule", "", "Stop any recording"),
@@ -23,10 +23,6 @@ pub static PERMS: [(&str, &str, &str, &str); 25] = [
     ("cut.view", "Extraction", "", "Watch the recordings"),
     ("cut.make", "Extraction", "", "Make clips"),
     ("cut.send", "Extraction", "", "Send to the file servers"),
-    ("stream.access", "Streamer", "", "Access"),
-    ("stream.mixer", "Streamer", "", "Control the mixer"),
-    ("stream.run.own", "Streamer", "", "Start and stop their streams"),
-    ("stream.run.all", "Streamer", "", "Start and stop the others' streams"),
     ("clips.access", "Clips", "", "Access"),
     ("clips.own.view", "Clips", "Theirs", "See"),
     ("clips.own.download", "Clips", "Theirs", "Download"),
@@ -67,6 +63,8 @@ pub fn upgrade(p: &str) -> &'static [&'static str] {
 pub fn upgraded(list: &[String]) -> Vec<String> {
     let mut out: Vec<String> = list.iter().flat_map(|p| upgrade(p).iter().map(|s| s.to_string())).collect();
     let order: Vec<&str> = PERMS.iter().map(|p| p.0).collect();
+    // Only today's rights (the Streamer's are Strata Restream's now).
+    out.retain(|p| order.contains(&p.as_str()));
     out.sort_by_key(|p| order.iter().position(|k| k == p));
     out.dedup();
     out
@@ -93,7 +91,7 @@ mod tests {
 
     #[test]
     fn upgrades() {
-        assert_eq!(upgraded(&["stream.pilot".into(), "stream.program".into(), "cut.make".into()]), vec!["cut.make", "stream.mixer"]);
+        assert_eq!(upgraded(&["stream.pilot".into(), "stream.program".into(), "cut.make".into()]), vec!["cut.make"]);
         assert!(upgraded(&["nonsense".into()]).is_empty());
     }
 }

@@ -331,7 +331,8 @@ mod tests {
             op.can("cut.make") && op.can("cut.send") && !op.can("stream.run.own"),
             "older rights upgraded"
         );
-        assert!(st.can("stream.run.own") && !st.can("cut.make"));
+        // The Streamer's rights are Strata Restream's now: none here.
+        assert!(!st.can("stream.run.own") && !st.can("cut.make"));
         assert!(boss.can("clips.all.delete") && sees_source(&boss, "z"));
         assert!(!none.can("cut.access") && !sees_source(&none, "a"));
         assert!(sees_source(&op, "a") && !sees_source(&op, "b"));
