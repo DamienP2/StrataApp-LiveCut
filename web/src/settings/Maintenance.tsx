@@ -1,4 +1,4 @@
-/* Système › Serveur › Maintenance: the updates, the restart, the system. */
+/* Système › Serveur › Maintenance: the restart, the system. The updates are the Strata cockpit's. */
 import { useState } from 'react';
 import { RotateCcw } from 'lucide-react';
 import { t } from '../i18n';
@@ -7,7 +7,6 @@ import { PageHead } from '../pages/SidePage';
 import { formatDuration } from '../ui/format';
 import { showError } from '../ui/serverError';
 import { useServerConfig } from './serverConfig';
-import { Updates } from './Updates';
 import { confirmDialog } from '../ui/dialogs';
 import { restartCuts } from '../ui/restartNote';
 
@@ -70,7 +69,6 @@ export function Maintenance() {
           </div>
         </div>
       )}
-      <Updates />
     </>
   );
 }

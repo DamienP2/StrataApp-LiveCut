@@ -79,7 +79,7 @@ export function StatusPill() {
   const cls = `ux1-pill ${state === 'ok' ? '' : state}`;
   if (can.admin(user))
     return (
-      <button type="button" className={cls} title={tip} onClick={() => navigate('/system/health')}>
+      <button type="button" className={cls} title={tip} onClick={() => navigate('/system/resources')}>
         {body}
       </button>
     );

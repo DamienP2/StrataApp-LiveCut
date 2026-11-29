@@ -1,13 +1,11 @@
 /* /system/<section>: the list of sections on the left, the open one on the right. */
 import { useDisplayPref } from '../displayPrefs';
 import { lazy, Suspense, useEffect, type ComponentType, type LazyExoticComponent } from 'react';
-import { Bell, Cpu, HardDrive, KeyRound, Gauge, HeartPulse, Lock, Radio, RadioTower, SlidersHorizontal, Upload, Users as UsersIcon, UsersRound, MonitorPlay, Wrench } from 'lucide-react';
+import { HardDrive, KeyRound, Gauge, Radio, RadioTower, SlidersHorizontal, Upload, UsersRound, MonitorPlay, Wrench } from 'lucide-react';
 import { t } from '../i18n';
 import { navigate } from '../router';
-import { can, useApp, useChanged, type PublicUser } from '../store';
-import { needsLook, useHealth } from '../ui/health';
+import { can, useApp, type PublicUser } from '../store';
 import { NavItem, NavSection, SidePage } from './SidePage';
-import { loadUsers, useUserList } from './userList';
 
 const page = <K extends string>(load: () => Promise<Record<K, ComponentType>>, name: K) => lazy(() => load().then((m) => ({ default: m[name] })));
 
@@ -20,8 +18,8 @@ interface Section {
   page: LazyExoticComponent<ComponentType>;
 }
 
-/** Sections now part of another page: their old addresses open it. */
-const MOVED: Record<string, string> = { performance: 'health', updates: 'maintenance' };
+/** Sections now part of another page (or of the Strata cockpit): their old addresses open another. */
+const MOVED: Record<string, string> = { performance: 'resources', health: 'resources', alerts: 'resources', updates: 'maintenance', users: 'groups', security: 'groups', hardware: 'sources' };
 
 interface Group {
   title: string;
@@ -30,13 +28,9 @@ interface Group {
 
 export const SYSTEM: Group[] = [
   {
+    // The health, the journal and the alerts are the Strata cockpit's (Santé).
     title: 'Monitoring',
-    sections: [
-      // The machine's load at the top of it.
-      { id: 'health', label: 'Health', icon: HeartPulse, admin: true, page: page(() => import('../settings/Health'), 'Health') },
-      { id: 'resources', label: 'Resources', icon: Gauge, admin: true, page: page(() => import('../settings/Resources'), 'Resources') },
-      { id: 'alerts', label: 'Alerts', icon: Bell, admin: true, page: page(() => import('../settings/Alerts'), 'Alerts') },
-    ],
+    sections: [{ id: 'resources', label: 'Resources', icon: Gauge, admin: true, page: page(() => import('../settings/Resources'), 'Resources') }],
   },
   {
     // What the server receives (and records), where it can send it.
@@ -50,10 +44,9 @@ export const SYSTEM: Group[] = [
   {
     title: 'Access',
     sections: [
-      { id: 'users', label: 'Users', icon: UsersIcon, admin: true, page: page(() => import('./Users'), 'Users') },
+      // The accounts, their groups and the sign-in are the Strata cockpit's: here, what each group may do.
       { id: 'groups', label: 'Groups', icon: UsersRound, admin: true, page: page(() => import('./Groups'), 'Groups') },
       { id: 'roles', label: 'Rights', icon: KeyRound, admin: true, page: page(() => import('../settings/Roles'), 'Roles') },
-      { id: 'security', label: 'Security', icon: Lock, admin: true, page: page(() => import('../settings/Security'), 'Security') },
     ],
   },
   {
@@ -61,9 +54,8 @@ export const SYSTEM: Group[] = [
     sections: [
       { id: 'general', label: 'General', icon: SlidersHorizontal, admin: true, page: page(() => import('../settings/General'), 'General') },
       { id: 'storage', label: 'Storage', icon: HardDrive, admin: true, page: page(() => import('../settings/Storage'), 'Storage') },
-      { id: 'hardware', label: 'Hardware', icon: Cpu, admin: true, page: page(() => import('../settings/Hardware'), 'Hardware') },
       { id: 'youtube', label: 'YouTube', icon: MonitorPlay, admin: true, page: page(() => import('../settings/Youtube'), 'Youtube') },
-      // The updates in it.
+      // The updates are the Strata cockpit's.
       { id: 'maintenance', label: 'Maintenance', icon: Wrench, admin: true, page: page(() => import('../settings/Maintenance'), 'Maintenance') },
     ],
   },
@@ -76,12 +68,9 @@ export function visibleSystem(user: PublicUser | null | undefined): Group[] {
 
 export function SystemPage({ section }: { section?: string }) {
   const user = useApp((s) => s.auth?.user);
-  const health = useHealth((s) => s.health);
-  const users = useUserList((s) => s.users);
   const groups = visibleSystem(user);
   const all = groups.flatMap((g) => g.sections);
   const open = all.find((s) => s.id === section);
-  const admin = can.admin(user);
 
   // No section (or one this user may not open): the last one opened, else the first visible one.
   const [last, setLast] = useDisplayPref<string | null>('system.section', null);
@@ -91,11 +80,6 @@ export function SystemPage({ section }: { section?: string }) {
     else if (!all.length) void navigate('/', true);
     else if (open && open.id !== last) setLast(open.id);
   }, [open, all]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  useEffect(() => {
-    if (admin) void loadUsers();
-  }, [admin]);
-  useChanged('users', () => admin && void loadUsers());
 
   const Page = open?.page;
   return (
@@ -112,8 +96,6 @@ export function SystemPage({ section }: { section?: string }) {
               label={t(s.label)}
               on={s.id === open?.id}
               onClick={() => void navigate(`/system/${s.id}`)}
-              status={s.id === 'health' && needsLook(health) ? 'warn' : null}
-              count={s.id === 'users' && users ? users.length : undefined}
             />
           ))}
         </div>

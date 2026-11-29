@@ -4,12 +4,10 @@ import { useShallow } from 'zustand/react/shallow';
 import { loadDisplayPrefs, useDisplayPrefs } from './displayPrefs';
 import { t, useLang } from './i18n';
 import { navigate, useRoute, type Route } from './router';
-import { api, can, useApp, useChanged, type AuthState } from './store';
+import { api, can, cockpitUrl, useApp, useChanged, type AuthState } from './store';
 import { Brand } from './ui/Brand';
 import { ContextMenuHost } from './ui/ContextMenu';
-import { CrashBanner } from './ui/CrashBanner';
 import { DialogHost } from './ui/dialogs';
-import { needsLook, useHealth, watchHealth } from './ui/health';
 import { Shortcuts } from './ui/Shortcuts';
 import { StatusPill } from './ui/StatusPill';
 import { LoadGauge } from './ui/LoadGauge';
@@ -17,7 +15,6 @@ import { setLiveDelay } from './player';
 import { Toasts } from './ui/Toasts';
 import { FollowTip } from './ui/FollowTip';
 import { UserMenu } from './ui/UserMenu';
-import { Login } from './pages/Login';
 import { SystemPage, visibleSystem } from './pages/SystemPage';
 
 const Streamer = lazy(() => import('./pages/Streamer').then((m) => ({ default: m.Streamer })));
@@ -45,12 +42,23 @@ export function App() {
     document.title = 'Strata LiveCut';
   }, []);
   if (!auth) return <div className="loading">{t('Connecting…')}</div>;
-  if (!user) return <Login key={lang} />;
+  // No one said by the Strata cockpit: LiveCut is opened from it (it signs in).
+  if (!user)
+    return (
+      <div className="no-rights" key={lang}>
+        <Ban size={28} />
+        <h1>{t('Open Strata LiveCut from the Strata cockpit')}</h1>
+        <p>
+          <a className="btn primary" href={cockpitUrl()}>
+            {t('Strata cockpit')}
+          </a>
+        </p>
+      </div>
+    );
   if (prefsOf !== user.id) return <div className="loading">{t('Connecting…')}</div>;
   return (
     <div className="app" key={lang}>
       <Shell route={route} />
-      {can.admin(user) && <CrashBanner hidden={route.page === 'extract'} />}
       <Shortcuts />
       <ContextMenuHost />
       <DialogHost />
@@ -80,8 +88,6 @@ function Tab({ on, icon, label, path, dot, count }: { on: boolean; icon: React.R
 
 function Shell({ route }: { route: Route }) {
   const user = useApp((s) => s.auth?.user);
-  const admin = can.admin(user);
-  const health = useHealth((s) => s.health);
   const system = visibleSystem(user).length > 0;
   // The pages its groups open (Système › Accès › Autorisations).
   const pages = {
@@ -98,10 +104,6 @@ function Shell({ route }: { route: Route }) {
   useChanged('roles', () => void api<AuthState>('GET', '/api/auth/state').then((a) => useApp.setState({ auth: a }), () => {}));
   // The extractions under way, on the Clips tab (seen from every page).
   const extracting = useApp((s) => s.jobs.filter((j) => j.state === 'queued' || j.state === 'running').length);
-
-  useEffect(() => {
-    if (admin) return watchHealth();
-  }, [admin]);
 
   // A page this user may not open goes back home.
   useEffect(() => {
@@ -155,7 +157,7 @@ function Shell({ route }: { route: Route }) {
           {pages.extract && <Tab on={route.page === 'extract'} icon={<Scissors size={14} />} label={t('Extraction')} path="/extract" />}
           {streamer && <Tab on={route.page === 'streamer'} icon={<Radio size={14} />} label={t('Streamer')} path="/streamer" />}
           {pages.clips && <Tab on={route.page === 'clips'} icon={<Clapperboard size={14} />} label={t('Clips')} path="/clips" count={extracting} />}
-          {system && <Tab on={route.page === 'system'} icon={<Server size={14} />} label={t('System')} path="/system" dot={admin && needsLook(health)} />}
+          {system && <Tab on={route.page === 'system'} icon={<Server size={14} />} label={t('System')} path="/system" />}
         </div>
         <div className="spacer" />
         <LoadGauge />

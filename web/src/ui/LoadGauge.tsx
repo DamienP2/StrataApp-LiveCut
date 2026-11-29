@@ -45,7 +45,7 @@ export function LoadGauge() {
   );
   const cls = `load-gauge ${tone}`;
   return can.admin(user) ? (
-    <button type="button" className={cls} title={tip} aria-label={tip} onClick={() => navigate('/system/health')}>
+    <button type="button" className={cls} title={tip} aria-label={tip} onClick={() => navigate('/system/resources')}>
       {body}
     </button>
   ) : (

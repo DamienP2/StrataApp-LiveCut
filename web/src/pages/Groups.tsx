@@ -1,14 +1,13 @@
 /*
- * Système › Accès › Groupes: the groups of users, each with its members and what they may do.
- * The base groups (operators, streamers, readers) are always there; the others are made here,
- * to give more rights or only to share clips with. An account gets what each of its groups gives.
+ * Système › Accès › Groupes: the groups of the Strata cockpit (made and filled there), each with
+ * what its members may do here: rights, sources, file servers, destinations. An account gets what
+ * each of its groups gives.
  */
 import { useEffect, useMemo, useState, type ComponentType } from 'react';
-import { Eye, Plus, Radio, Scissors, Search, Trash2, UsersRound, X } from 'lucide-react';
+import { Eye, Radio, Scissors, Search, UsersRound, X } from 'lucide-react';
 import { create } from 'zustand';
 import { t, tc, tn } from '../i18n';
-import { api, useApp, useChanged, type PublicUser } from '../store';
-import { confirmDialog } from '../ui/dialogs';
+import { api, cockpitUrl, useApp, useChanged, type PublicUser } from '../store';
 import { showError } from '../ui/serverError';
 import { displayName, initial } from '../ui/UserMenu';
 import { Switch } from '../settings/ui';
@@ -114,14 +113,13 @@ export function RightsSummary({ rights, all }: { rights: string[]; all?: boolean
 export function Groups() {
   const groups = useGroups((s) => s.groups);
   const users = useUserList((s) => s.users);
-  const [editing, setEditing] = useState<Group | 'new' | null>(null);
+  const [editing, setEditing] = useState<Group | null>(null);
   useEffect(() => {
     void loadGroups();
     void loadUsers();
     void loadPerms();
   }, []);
   useChanged('groups', () => void loadGroups());
-  useChanged('users', () => void loadUsers());
   const byId = useMemo(() => new Map((users ?? []).map((u) => [u.id, u])), [users]);
 
   const card = (g: Group) => (
@@ -170,27 +168,19 @@ export function Groups() {
   return (
     <>
       <PageHead title={t('Groups')} sub={groups ? tn(groups.length, '{n} group', '{n} groups') : undefined}>
-        <button type="button" className="btn primary" onClick={() => setEditing('new')}>
-          <Plus size={14} /> {t('New group')}
-        </button>
+        <a className="btn" href={cockpitUrl()}>
+          <UsersRound size={14} /> {t('Strata cockpit')}
+        </a>
       </PageHead>
+      <p className="muted gr-note">{t('The groups and their members are managed in the Strata cockpit (Settings › People). Here, what each group may do in LiveCut.')}</p>
       {groups === null ? (
         <div className="loading">{t('Loading…')}</div>
+      ) : groups.length === 0 ? (
+        <p className="muted">{t('No group in the Strata cockpit yet.')}</p>
       ) : (
-        <>
-          <div className="gr-sec">{t('Base groups')}</div>
-          <div className="gr-grid">{groups.filter((g) => g.base).map(card)}</div>
-          <div className="gr-sec">{t('Other groups')}</div>
-          <div className="gr-grid">
-            {groups.filter((g) => !g.base).map(card)}
-            <button type="button" className="project-new gr-new" onClick={() => setEditing('new')}>
-              <Plus size={20} />
-              {t('New group')}
-            </button>
-          </div>
-        </>
+        <div className="gr-grid">{groups.map(card)}</div>
       )}
-      {editing && <GroupModal group={editing === 'new' ? null : editing} users={users ?? []} onClose={() => setEditing(null)} />}
+      {editing && <GroupModal group={editing} users={users ?? []} onClose={() => setEditing(null)} />}
     </>
   );
 }
@@ -229,23 +219,21 @@ function ScopePick({ scope, items, onChange, empty }: { scope: Scope; items: { i
   );
 }
 
-function GroupModal({ group, users, onClose }: { group: Group | null; users: PublicUser[]; onClose: () => void }) {
+function GroupModal({ group, users, onClose }: { group: Group; users: PublicUser[]; onClose: () => void }) {
   const perms = usePerms((s) => s.perms) ?? [];
   const recorders = useApp((s) => s.allRecorders);
   const [targets] = useSendTargets<SendTarget>();
   const [dests] = useDestinations();
-  const [tab, setTab] = useState<ModalTab>('members');
-  const [name, setName] = useState(group?.name ?? '');
-  const [members, setMembers] = useState<Set<string>>(() => new Set(group?.members ?? []));
+  const [tab, setTab] = useState<ModalTab>('rights');
+  const members = new Set(group.members);
   const [rights, setRights] = useState<Set<string>>(() => new Set(group?.rights ?? []));
   const [sources, setSources] = useState<Scope>(group?.sources ?? { all: true, ids: [] });
   const [sends, setSends] = useState<Scope>(group?.sends ?? { all: true, ids: [] });
   const [destsScope, setDests] = useState<Scope>(group?.dests ?? { all: true, ids: [] });
   const [q, setQ] = useState('');
   const [busy, setBusy] = useState(false);
-  const base = !!group?.base;
-  // The admins may do everything: no group to give them.
-  const shown = users.filter((u) => u.role !== 'admin' && (!q.trim() || `${u.username} ${u.displayName}`.toLowerCase().includes(q.trim().toLowerCase())));
+  // Its members, as the Strata cockpit says (the admins may do everything here anyway).
+  const shown = users.filter((u) => members.has(u.id) && (!q.trim() || `${u.username} ${u.displayName}`.toLowerCase().includes(q.trim().toLowerCase())));
   const flip = (set: (f: (s: Set<string>) => Set<string>) => void, id: string) =>
     set((m) => {
       const n = new Set(m);
@@ -255,28 +243,17 @@ function GroupModal({ group, users, onClose }: { group: Group | null; users: Pub
     });
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if ((!base && !name.trim()) || busy) return;
+    if (busy) return;
     setBusy(true);
-    const body = { name: name.trim(), members: [...members], rights: [...rights], sources, sends, dests: destsScope };
+    const body = { rights: [...rights], sources, sends, dests: destsScope };
     try {
-      if (group) await api('PUT', `/api/groups/${group.id}`, body);
-      else await api('POST', '/api/groups', body);
+      await api('PUT', `/api/groups/${group.id}`, body);
       await loadGroups();
-      useApp.getState().toast(group ? t('Group saved') : t('Group created'));
+      useApp.getState().toast(t('Group saved'));
       onClose();
     } catch (err) {
       showError(err);
       setBusy(false);
-    }
-  };
-  const remove = async () => {
-    if (!group || !(await confirmDialog({ title: t('Delete the group “{name}”?', { name: group.name }), message: t('Its members lose what it gave them; the clips shared with it are no longer shared with them.'), confirm: t('Delete'), danger: true }))) return;
-    try {
-      await api('DELETE', `/api/groups/${group.id}`);
-      await loadGroups();
-      onClose();
-    } catch (e) {
-      showError(e);
     }
   };
   const count = (sc: Scope, n: number) => (sc.all ? tc('scope', 'All') : `${sc.ids.length}/${n}`);
@@ -292,8 +269,8 @@ function GroupModal({ group, users, onClose }: { group: Group | null; users: Pub
     <div className="modal-back" onPointerDown={onClose}>
       <form className="modal xwide gm" role="dialog" onPointerDown={(e) => e.stopPropagation()} onSubmit={submit} onKeyDown={keys}>
         <header>
-          {group ? <GroupIcon g={group} /> : <GroupIcon g={{ id: '', base: false }} />}
-          {base ? <h2>{groupName(group!)}</h2> : <input className="gm-name" value={name} autoFocus maxLength={60} placeholder={t('Name of the group')} onChange={(e) => setName(e.target.value)} />}
+          <GroupIcon g={group} />
+          <h2>{groupName(group)}</h2>
           <button type="button" className="icon-btn ghost" title={t('Close')} onClick={onClose}>
             <X size={16} />
           </button>
@@ -317,7 +294,6 @@ function GroupModal({ group, users, onClose }: { group: Group | null; users: Pub
                 <div className="sc-members-list">
                   {shown.map((u) => (
                     <label key={u.id} className={`sc-member-row ${members.has(u.id) ? 'on' : ''}`}>
-                      <input type="checkbox" checked={members.has(u.id)} onChange={() => flip(setMembers, u.id)} />
                       <span className="user-avatar small">{initial(u)}</span>
                       <span className="sc-member-name">
                         <strong>{displayName(u)}</strong>
@@ -325,7 +301,8 @@ function GroupModal({ group, users, onClose }: { group: Group | null; users: Pub
                       </span>
                     </label>
                   ))}
-                  {shown.length === 0 && <span className="muted">{t('No match')}</span>}
+                  {shown.length === 0 && <span className="muted">{t('No member yet')}</span>}
+                  <span className="muted">{t('The members are managed in the Strata cockpit (Settings › People).')}</span>
                 </div>
               </div>
             )}
@@ -358,20 +335,11 @@ function GroupModal({ group, users, onClose }: { group: Group | null; users: Pub
           </div>
         </div>
         <footer>
-          {group && !base && (
-            <button type="button" className="btn danger gr-del" onClick={() => void remove()}>
-              <Trash2 size={14} /> {t('Delete the group')}
-            </button>
-          )}
           <button type="button" className="btn" onClick={onClose}>
             {t('Cancel')}
           </button>
-          <button type="submit" className="btn primary" disabled={(!base && !name.trim()) || busy}>
-            {group ? t('Save') : (
-              <>
-                <Plus size={14} /> {t('Create the group')}
-              </>
-            )}
+          <button type="submit" className="btn primary" disabled={busy}>
+            {t('Save')}
           </button>
         </footer>
       </form>

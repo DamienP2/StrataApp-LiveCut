@@ -6,8 +6,7 @@ import { api, can, serverNow, useApp } from '../store';
 import { RecLogo } from '../ui/RecLogo';
 import { ContentFlags } from '../ui/ContentFlags';
 import { lang, locale, t, tn } from '../i18n';
-import { navigate } from '../router';
-import { advisedBitrate, bitrate, clock, day, DECKLINK_MODES, formatFamily, formatName, scanFormat } from '../tc';
+import { bitrate, clock, day, formatName, scanFormat } from '../tc';
 import { confirmDialog } from '../ui/dialogs';
 import { Dropdown } from '../ui/Dropdown';
 import { NumberField, Segmented } from '../ui/fields';
@@ -19,17 +18,14 @@ import { explainGuard } from '../ui/guard';
 import { showError } from '../ui/serverError';
 import { gb, loopBytes, recWithLoop, type Space } from '../ui/RecLoop';
 import { SOURCE_KINDS } from '../ui/sourceKinds';
+import { coreKind, coreLabel, KIND_BADGE, kindLabel, loadCoreSources, useCoreSources } from '../coreSources';
 import { openContextMenu } from '../ui/ContextMenu';
 
+// SDI, ST 2110, NDI and network streams (SRT, RTMP, UDP, HLS…) are received by the Strata cockpit:
+// a recorder records one of its sources.
 const PROTOCOLS: { value: Protocol; label: string; detail: string }[] = [
-  { value: 'udp', label: 'UDP', detail: 'udp://' },
-  { value: 'rtp', label: 'RTP', detail: 'rtp://' },
-  { value: 'rtmp', label: 'RTMP', detail: 'rtmp://' },
-  { value: 'srt', label: 'SRT', detail: 'srt://' },
-  { value: 'hls', label: 'HLS stream', detail: '.m3u8' },
+  { value: 'core', label: 'Source of the cockpit', detail: 'SDI · ST 2110 · NDI · SRT · RTMP · HLS' },
   { value: 'web', label: 'YouTube', detail: 'youtube.com' },
-  { value: 'decklink', label: 'Hardware inputs', detail: 'SDI · HDMI' },
-  { value: 'ndi', label: 'NDI', detail: 'NDI®' },
   { value: 'pattern', label: 'Test pattern', detail: 'lip sync' },
   { value: 'page', label: 'Web page', detail: 'browser' },
 ];
@@ -37,7 +33,7 @@ const PROTOCOLS: { value: Protocol; label: string; detail: string }[] = [
 export const PAGE_FORMATS = ['1080p25', '1080p50', '1080p2997', '1080p5994', '720p50', '720p5994'];
 /** What changes as a source becomes another kind: each kind's defaults, what can be kept kept. */
 function switchTo(c: Recorder, v: Protocol): Partial<Recorder> {
-  return { protocol: v as Protocol, ...(v === 'web' || v === 'hls' ? { mode: 'caller' as const, url: c.url.startsWith('http') ? c.url : '' } : {}), ...(v === 'decklink' ? { bitrate: c.bitrate >= 5 && c.bitrate <= 200 && c.protocol === 'decklink' ? c.bitrate : 25, device: c.device ?? 0, connection: c.connection ?? 'auto', videoMode: c.videoMode ?? 'auto', audioInput: c.audioInput ?? 'auto', audioChannels: c.audioChannels ?? 2 } : {}), ...(v === 'pattern' ? { pattern: c.pattern || 'smpte', videoMode: PATTERN_FORMATS.includes(c.videoMode ?? '') ? c.videoMode : '1080i50', bitrate: c.bitrate >= 1 && c.bitrate <= 200 ? c.bitrate : 8 } : {}), ...(v === 'ndi' ? { mode: 'caller' as const, url: c.protocol === 'ndi' ? c.url : '', bitrate: c.bitrate >= 5 && c.bitrate <= 200 ? c.bitrate : 25 } : {}), ...(v === 'page' ? { ...PAGE_PRESET, videoMode: PAGE_FORMATS.includes(c.videoMode ?? '') ? c.videoMode : '1080p25', bitrate: c.bitrate >= 1 && c.bitrate <= 50 ? c.bitrate : 6 } : {}), ...(c.protocol === 'ndi' && v !== 'ndi' ? { url: '' } : {}) };
+  return { protocol: v as Protocol, ...(v === 'web' ? { mode: 'caller' as const, url: c.url.startsWith('http') ? c.url : '' } : {}), ...(v === 'core' ? { mode: 'caller' as const, url: c.protocol === 'core' ? c.url : '', bitrate: c.bitrate >= 5 && c.bitrate <= 200 ? c.bitrate : 25 } : {}), ...(v === 'pattern' ? { pattern: c.pattern || 'smpte', videoMode: PATTERN_FORMATS.includes(c.videoMode ?? '') ? c.videoMode : '1080i50', bitrate: c.bitrate >= 1 && c.bitrate <= 200 ? c.bitrate : 8 } : {}), ...(v === 'page' ? { ...PAGE_PRESET, videoMode: PAGE_FORMATS.includes(c.videoMode ?? '') ? c.videoMode : '1080p25', bitrate: c.bitrate >= 1 && c.bitrate <= 50 ? c.bitrate : 6 } : {}), ...(c.protocol === 'core' && v !== 'core' ? { url: '' } : {}) };
 }
 /** A new web page source, as made by « Add a web source ». */
 const PAGE_PRESET: Partial<Recorder> = { protocol: 'page', mode: 'caller', url: '', videoMode: '1080p25', bitrate: 6, audioChannels: 2 };
@@ -50,17 +46,6 @@ const PATTERNS: { value: string; label: string }[] = [
   { value: 'lipsync', label: 'Lip sync (timecode)' },
 ];
 const PATTERN_FORMATS = ['2160p50', '2160p25', '1080p50', '1080p25', '1080i50', '1080p5994', '1080p2997', '1080i5994', '720p50', '720p5994', '576i50', '480i5994'];
-
-/** DeckLink: the card's inputs, the formats and the audio inputs, as the server knows them. */
-const DL_CONNECTIONS = ['auto', 'sdi', 'hdmi', 'optical-sdi', 'component', 'composite', 'svideo'];
-/** Every format, by family (SD, HD, 2K, UHD / 4K, 8K), "auto" first. */
-const FAMILIES = ['', 'SD', 'HD', '2K', 'UHD / 4K', '8K'];
-const DL_MODES = [...DECKLINK_MODES].sort((a, b) => FAMILIES.indexOf(formatFamily(a)) - FAMILIES.indexOf(formatFamily(b)));
-const DL_AUDIO_INPUTS = ['auto', 'embedded', 'aes', 'analog'];
-const dlConnection = (v: string) => ({ auto: t('Automatic'), sdi: 'SDI', hdmi: 'HDMI', 'optical-sdi': t('Optical SDI'), component: t('Component'), composite: t('Composite'), svideo: 'S-Video' })[v] ?? v;
-/** "1080i50" → "1080i 50", "1080p5994" → "1080p 59.94" (French: 59,94). */
-const dlMode = (v: string) => (v === 'auto' ? t('Automatic (detected by the card)') : formatName(v, lang() === 'fr'));
-const dlAudioInput = (v: string) => ({ auto: t('Automatic'), embedded: t('Embedded in the signal (SDI / HDMI)'), aes: 'AES/EBU', analog: t('Analogue') })[v] ?? v;
 
 /** The platform of a web page, from its address (the server says the same). */
 export function platformOf(url: string): string {
@@ -75,20 +60,16 @@ export function platformOf(url: string): string {
 }
 const PLATFORM_NAME: Record<string, string> = { youtube: 'YouTube', facebook: 'Facebook', instagram: 'Instagram', x: 'X', linkedin: 'LinkedIn', web: 'Web' };
 /** The badge on a recorder's picture: the protocol, or the platform of a web page. */
-const badge = (r: Recorder) => (r.protocol === 'web' ? PLATFORM_NAME[platformOf(r.url)] : r.protocol === 'decklink' ? 'DeckLink' : r.protocol.toUpperCase());
+const badge = (r: Recorder) => (r.protocol === 'web' ? PLATFORM_NAME[platformOf(r.url)] : r.protocol === 'core' ? KIND_BADGE[coreKind(r.url)] : r.protocol.toUpperCase());
 
 const CODECS: Record<string, string> = { h264: 'H.264', hevc: 'HEVC', mpeg2video: 'MPEG-2', mpeg4: 'MPEG-4', prores: 'ProRes', dnxhd: 'DNxHD' };
 
 /** Where the source sends or what we pull, as shown to people. */
 export function sourceAddress(r: Recorder): string {
-  const host = location.hostname;
-  if (r.protocol === 'rtmp' && r.mode === 'listener') return `rtmp://${host}:${r.port}/${r.path}`;
-  if (r.protocol === 'srt' && r.mode === 'listener') return `srt://${host}:${r.port}`;
-  if (r.protocol === 'decklink') return `${t('Input {n}', { n: (r.device ?? 0) + 1 })} · ${dlConnection(r.connection ?? 'auto')} · ${dlMode(r.videoMode ?? 'auto')}`;
-  if (r.protocol === 'ndi') return r.url + (r.host ? ` · ${r.host}` : '');
+  if (r.protocol === 'core') return `${t('Cockpit')} · ${coreLabel(r.url)}`;
   if (r.protocol === 'pattern') return `${t(PATTERNS.find((p) => p.value === r.pattern)?.label ?? 'Test pattern')} · ${formatName(r.videoMode ?? '1080i50', lang() === 'fr')}`;
   if (r.protocol === 'page') return `${t('Browser')} · ${formatName(r.videoMode ?? '1080p25', lang() === 'fr')}${(r.audioChannels ?? 2) > 0 ? ` · ${t('sound')}` : ''}`;
-  return r.url + (r.iface && (r.protocol === 'udp' || r.protocol === 'rtp') ? ` · ${r.iface}` : '');
+  return r.url;
 }
 
 /** The list again, after an action (the live event may have been missed). */
@@ -134,15 +115,10 @@ export function Recorders() {
   const [chip, setChip] = useDisplayPref<'all' | 'recording' | 'nosignal'>('recorders.filter', 'all');
   /** The modal: a new recorder (from = the one duplicated), or one to edit. */
   const [edit, setEdit] = useState<{ rec: Recorder | null; from?: Recorder; preset?: Partial<Recorder> } | null>(null);
-  // From Système › Matériel: a new recorder on a card's input (`?decklink=<number>&format=…&name=…`).
+  // The cockpit's sources: their names on the cards.
   useEffect(() => {
-    const q = new URLSearchParams(location.search);
-    const device = q.get('decklink');
-    if (device === null) return;
-    const format = q.get('format') ?? '';
-    setEdit({ rec: null, preset: { name: q.get('name') ?? '', protocol: 'decklink', device: Number(device), connection: 'auto', videoMode: DL_MODES.includes(format) ? format : 'auto', audioInput: 'auto', audioChannels: 2, bitrate: DL_MODES.includes(format) && format !== 'auto' ? advisedBitrate(format) : 25 } });
-    void navigate('/system/sources', true);
-  }, []);
+    if (admin) void loadCoreSources();
+  }, [admin]);
   const counts = {
     all: recorders.length,
     recording: recorders.filter((r) => status[r.id]?.state === 'recording').length,
@@ -471,7 +447,7 @@ function RecorderCard({ rec, st, admin, streams, onEdit, onDuplicate }: { rec: R
             {state === 'error' ? <TriangleAlert size={14} /> : <WifiOff size={14} />}
           </span>
         )}
-        {state === 'starting' && <span className="src-onpic" data-tip={(rec.protocol === 'rtmp' || rec.protocol === 'srt') && rec.mode === 'listener' ? t('Waiting for the source') : t('Connecting…')}><span className="src-spin" /></span>}
+        {state === 'starting' && <span className="src-onpic" data-tip={t('Connecting…')}><span className="src-spin" /></span>}
         {recording && <ContentFlags st={st} />}
       </div>
       <div className="src-body">
@@ -549,68 +525,35 @@ function RecorderCard({ rec, st, admin, streams, onEdit, onDuplicate }: { rec: R
 }
 
 // Declarative: a new source does not record by itself (REC in Programmation).
-const blank: Recorder = { id: '', name: '', protocol: 'srt', url: '', mode: 'listener', port: 9000, path: 'live/stream', latency: 500, passphrase: '', iface: '', loopHours: 24, bitrate: 10, enabled: false };
+const blank: Recorder = { id: '', name: '', protocol: 'core', url: '', mode: 'caller', port: 0, path: '', latency: 500, passphrase: '', iface: '', loopHours: 24, bitrate: 25, enabled: false };
 
 
 
 function RecorderModal({ rec, from, preset, onClose }: { rec: Recorder | null; from?: Recorder; preset?: Partial<Recorder>; onClose: () => void }) {
-  const { recorders, status } = useApp(useShallow((s) => ({ recorders: s.recorders, status: s.status })));
+  const status = useApp((s) => s.status);
   const [space, setSpace] = useState<Space | null>(null);
   useEffect(() => {
     api<Space>('GET', '/api/storage').then(setSpace, () => setSpace(null));
   }, []);
-  const firstPort = useMemo(() => {
-    const used = new Set(recorders.map((r) => r.port));
-    let p = 9000;
-    while (used.has(p)) p++;
-    return p;
-  }, [recorders]);
   const [c, setC] = useState<Recorder>(() => {
     if (rec) return rec;
     if (from) {
-      const listens = (from.protocol === 'rtmp' || from.protocol === 'srt') && from.mode === 'listener';
-      // The copy keeps every setting; a listening one gets a free port. The passphrase is copied by the server.
+      // The copy keeps every setting (the cookies are copied by the server).
       const measured = (status[from.id]?.measured ?? 0) / 1e6;
-      return { ...from, id: '', enabled: false, name: t('{name} (copy)', { name: from.name }), port: listens ? firstPort : from.port, bitrate: Math.round(measured * 10) / 10 || from.bitrate };
+      return { ...from, id: '', enabled: false, name: t('{name} (copy)', { name: from.name }), bitrate: from.protocol === 'core' ? from.bitrate : Math.round(measured * 10) / 10 || from.bitrate };
     }
-    return { ...blank, port: firstPort, ...preset };
+    return { ...blank, ...preset };
   });
   const [busy, setBusy] = useState(false);
   const set = (patch: Partial<Recorder>) => setC((x) => ({ ...x, ...patch }));
-  // The cards' inputs and what each receives (asked again while the window is open), and the
-  // format the chosen input receives (from its preview).
-  const [dl, setDl] = useState<DecklinkInfo | null>(null);
-  const [detected, setDetected] = useState('');
-  const isCard = c.protocol === 'decklink';
-  useEffect(() => {
-    if (!isCard) return;
-    let dead = false;
-    const load = () => api<DecklinkInfo>('GET', '/api/decklink').then((i) => !dead && setDl(i), () => !dead && setDl(null));
-    void load();
-    const i = setInterval(() => void load(), 3000);
-    return () => {
-      dead = true;
-      clearInterval(i);
-    };
-  }, [isCard]);
-  const listens = (c.protocol === 'rtmp' || c.protocol === 'srt') && c.mode === 'listener';
   const placeholder = PLACEHOLDERS[c.protocol];
   const web = c.protocol === 'web';
-  const card = c.protocol === 'decklink';
-  // Another source (or a new recorder): tried before it is saved. HLS: tried also as it is, for
-  // the qualities its playlist offers.
-  const probe = useProbe(cleaned(c), !card && (!sameSource(rec, c) || c.protocol === 'hls') && triable(cleaned(c)));
-  // HLS: the streams its playlist offers, in its order (the one chosen kept while it is tried).
-  const [streams, setStreams] = useState<NonNullable<Probe['variants']>>([]);
-  useEffect(() => {
-    if (probe.result) setStreams(probe.result.variants ?? []);
-  }, [probe.result]);
-  useEffect(() => setStreams([]), [c.url, c.protocol]);
+  // Another source (or a new recorder): tried before it is saved.
+  const probe = useProbe(cleaned(c), !sameSource(rec, c) && triable(cleaned(c)));
   const importCookies = (file: File | undefined) => {
     if (!file) return;
     void file.text().then((text) => set({ cookies: text }));
   };
-  const pushUrl = c.protocol === 'rtmp' ? `rtmp://${location.hostname}:${c.port}/${c.path}` : `srt://${location.hostname}:${c.port}`;
 
   // The loop's space: reserved from the bitrate (the measured one if higher), against what the disk gives the loops.
   // The bitrate measured (else the one of former settings, else 8 Mb/s, as the server).
@@ -664,15 +607,8 @@ function RecorderModal({ rec, from, preset, onClose }: { rec: Recorder | null; f
           <Field label={t('Source')} group>
             <Dropdown value={c.protocol} options={PROTOCOLS.map((p) => ({ value: p.value, label: t(p.label), detail: t(p.detail) }))} onChange={(v) => set(switchTo(c, v as Protocol))} />
           </Field>
-          {(c.protocol === 'rtmp' || c.protocol === 'srt') && (
-            <Field label={t('Mode')} group>
-              <Segmented value={c.mode} options={[{ value: 'listener', label: t('Listen'), title: t('The source connects to this server') }, { value: 'caller', label: t('Call'), title: t('This server connects to the source') }]} onChange={(v) => set({ mode: v as Recorder['mode'] })} />
-            </Field>
-          )}
-          {card ? (
-            <DecklinkFields c={c} set={set} info={dl} detected={detected} rec={rec} />
-          ) : c.protocol === 'ndi' ? (
-            <NdiFields c={c} set={set} />
+          {c.protocol === 'core' ? (
+            <CoreFields c={c} set={set} />
           ) : c.protocol === 'page' ? (
             <>
               <Field label={t('Format')}>
@@ -699,45 +635,9 @@ function RecorderModal({ rec, from, preset, onClose }: { rec: Recorder | null; f
                 <NumberField value={c.bitrate} min={1} max={200} step={1} suffix="Mb/s" onChange={(v) => set({ bitrate: v })} />
               </Field>
             </>
-          ) : listens ? (
-            <>
-              <Field label={t('Port')}>
-                <NumberField value={c.port} min={1} max={65535} onChange={(v) => set({ port: v })} />
-              </Field>
-              {c.protocol === 'rtmp' && (
-                <Field label={t('Path')}>
-                  <input value={c.path} placeholder="live/stream" onChange={(e) => set({ path: e.target.value })} />
-                </Field>
-              )}
-              <Field label={t('Address for the source')} group>
-                <div className="sc-url">
-                  <code>{pushUrl}</code>
-                  <button type="button" className="icon-btn" title={t('Copy')} onClick={() => void navigator.clipboard?.writeText(pushUrl)}>
-                    <Copy size={14} />
-                  </button>
-                </div>
-              </Field>
-            </>
           ) : (
-            <Field label={web ? t('Address of the live') : c.protocol === 'hls' ? t('Address of the playlist (.m3u8)') : t('Address')} hint={web && c.url.startsWith('http') && platformOf(c.url) !== 'youtube' ? <span className="sc-warn-text">{t('Only YouTube lives are recorded.')}</span> : undefined}>
+            <Field label={t('Address of the live')} hint={web && c.url.startsWith('http') && platformOf(c.url) !== 'youtube' ? <span className="sc-warn-text">{t('Only YouTube lives are recorded.')}</span> : undefined}>
               <input value={c.url} placeholder={placeholder} spellCheck={false} onChange={(e) => set({ url: e.target.value })} />
-            </Field>
-          )}
-          {c.protocol === 'hls' && (streams.length > 1 || !!c.variant) && (
-            <Field label={t('Stream')} hint={t('The playlist offers several streams: only this one is read and recorded (with its sounds).')}>
-              <Dropdown
-                value={c.variant ?? ''}
-                options={[
-                  { value: '', label: t('Automatic (the best picture)') },
-                  ...streams.map((v, i) => ({
-                    value: v.uri,
-                    label: `${i + 1}. ${v.name || (v.height ? `${v.height}p` : v.uri.split('/').pop())}`,
-                    detail: [v.width ? `${v.width}×${v.height}` : '', v.bandwidth ? t('{n} Mb/s', { n: (v.bandwidth / 1e6).toLocaleString(locale(), { maximumFractionDigits: 1 }) }) : ''].filter(Boolean).join(' · '),
-                  })),
-                  ...(c.variant && !streams.some((v) => v.uri === c.variant) ? [{ value: c.variant, label: c.variant.split('/').pop() ?? c.variant }] : []),
-                ]}
-                onChange={(v) => set({ variant: v })}
-              />
             </Field>
           )}
           {web && (
@@ -772,20 +672,10 @@ function RecorderModal({ rec, from, preset, onClose }: { rec: Recorder | null; f
               </div>
             </Field>
           )}
-          {c.protocol === 'srt' && (
-            <>
-              <Field label={<>{t('Latency')}<InfoTip text={t('Over the internet: about 4 times the round trip, 500 ms or more. Too low, the lost packets come back too late: glitches.')} /></>}>
-                <NumberField value={c.latency} min={20} max={8000} step={10} suffix="ms" onChange={(v) => set({ latency: v })} />
-              </Field>
-              <Field label={t('Passphrase')}>
-                <input type="password" value={c.passphrase} placeholder={t('Optional')} autoComplete="new-password" onChange={(e) => set({ passphrase: e.target.value })} />
-              </Field>
-            </>
-          )}
           <LogoField rec={rec} change={logo} onChange={setLogo} />
         </div>
         <aside className="sc-rm-side">
-          <RecorderSide c={c} rec={rec} st={rec ? status[rec.id] : undefined} dl={dl} detected={detected} onFormat={setDetected} probe={probe} />
+          <RecorderSide c={c} rec={rec} st={rec ? status[rec.id] : undefined} probe={probe} />
           {c.enabled && (
             <div className={`sc-space ${tooBig ? 'bad' : ''}`}>
               <span>{t('Reserved for the loop: {need}', { need: gb(need) })}</span>
@@ -814,229 +704,42 @@ function RecorderModal({ rec, from, preset, onClose }: { rec: Recorder | null; f
   );
 }
 
-/** What the server has for DeckLink cards. */
-interface DecklinkInfo {
-  /** The server was built with Blackmagic's SDK. */
-  sdk: boolean;
-  driver: boolean;
-  nodes: number;
-  devices: DecklinkDevice[];
-}
-
-/** A card's input: its number, the driver's name, its card (the name given to it, else its model), its rank on it, and what it receives now. */
-interface DecklinkDevice {
-  number: number;
-  name: string;
-  card?: string;
-  input?: number;
-  present?: boolean;
-  state?: 'signal' | 'nosignal' | 'busy' | 'unknown' | 'absent' | 'checking';
-  format?: string;
-  /** The recorder using it. */
-  recorder?: string | null;
-}
-
-/** The label of a card's input: its card (its name, else its model) and its rank on it. */
-function inputLabel(d: DecklinkDevice): string {
-  return d.card ? `${d.card} · ${t('Input {n}', { n: d.input ?? 1 })}` : d.name || t('Card {n}', { n: d.number + 1 });
-}
-
-/** A hardware input: the card's input (only those receiving a signal, free), the format, the sound and the recording's bitrate. */
-/** An NDI source: chosen among those the network announces (or its name written), an address
- * where to look for it when it is not announced here, and the bitrate it is recorded at. */
-function NdiFields({ c, set }: { c: Recorder; set: (patch: Partial<Recorder>) => void }) {
-  const [info, setInfo] = useState<{ installed: boolean; sources: { name: string; address: string }[] } | null>(null);
-  const [n, setN] = useState(0);
-  const host = c.host ?? '';
+/** A source of the cockpit: chosen in its list (its picture beside), and, when the cockpit does
+ * not give it as it was sent, the bitrate it is encoded at here. */
+function CoreFields({ c, set }: { c: Recorder; set: (patch: Partial<Recorder>) => void }) {
+  const { list, reachable, mxl, error } = useCoreSources();
   useEffect(() => {
-    let dead = false;
-    // A moment after the address is written; again every 5 s (the sources come and go).
-    const load = () => api<{ installed: boolean; sources: { name: string; address: string }[] }>('GET', `/api/ndi?host=${encodeURIComponent(host)}`).then((i) => !dead && setInfo(i), () => {});
-    const first = setTimeout(load, 400);
-    const again = setInterval(load, 5000);
-    return () => {
-      dead = true;
-      clearTimeout(first);
-      clearInterval(again);
-    };
-  }, [host, n]);
-  const found = info?.sources ?? [];
-  const options = [...found.map((s) => ({ value: s.name, label: s.name, detail: s.address })), ...(c.url && !found.some((s) => s.name === c.url) ? [{ value: c.url, label: c.url, detail: t('not found now') }] : [])];
+    void loadCoreSources();
+    const i = setInterval(() => void loadCoreSources(), 5000);
+    return () => clearInterval(i);
+  }, []);
+  const picked = list?.find((x) => x.key === c.url);
+  const options = (list ?? []).map((x) => ({ value: x.key, label: x.label, detail: [kindLabel(x.kind), x.way === 'out' ? t('sent') : x.way === 'app' ? t('app') : '', x.relay ? t('as sent') : ''].filter(Boolean).join(' · ') }));
+  if (c.url && !picked) options.push({ value: c.url, label: c.url, detail: t('not in the cockpit now') });
   return (
     <>
-      {info && !info.installed && (
-        <div className="sc-alert span2">
-          <TriangleAlert size={14} />
-          <span>{t('The NDI library is not installed on this server (see the installation guide, “NDI”).')}</span>
-        </div>
-      )}
-      <Field label={t('NDI source')} group className="span2">
-        <div className="sc-ndi-pick">
-          {options.length > 0 ? <Dropdown value={c.url} options={options} onChange={(v) => set({ url: v })} /> : <span className="muted">{info ? t('No NDI source found on the network') : t('Looking for the NDI sources…')}</span>}
-          <button type="button" className="icon-btn" data-tip={t('Search again')} aria-label={t('Search again')} onClick={() => setN((x) => x + 1)}>
-            <Search size={14} />
-          </button>
-        </div>
-      </Field>
-      <Field label={t('Name of the source')}>
-        <input value={c.url} placeholder="MACHINE (Canal 1)" spellCheck={false} onChange={(e) => set({ url: e.target.value })} />
-      </Field>
-      <Field label={t('Address (optional)')}>
-        <input value={host} placeholder="192.168.1.50" spellCheck={false} onChange={(e) => set({ host: e.target.value })} />
-      </Field>
-      <RateField c={c} set={set} />
-      <Field label={t('Recording bitrate')}>
-        <NumberField value={c.bitrate} min={5} max={200} step={1} suffix="Mb/s" onChange={(v) => set({ bitrate: v })} />
-      </Field>
-    </>
-  );
-}
-
-function DecklinkFields({ c, set, info, detected, rec }: { c: Recorder; set: (patch: Partial<Recorder>) => void; info: DecklinkInfo | null; detected: string; rec: Recorder | null }) {
-  const device = c.device ?? 0;
-  const channels = c.audioChannels ?? 2;
-  // The bitrate advised for the format recorded.
-  const format = c.videoMode && c.videoMode !== 'auto' ? c.videoMode : detected;
-  const advised = format ? advisedBitrate(format) : 0;
-  // The inputs receiving a signal that no other recorder uses (and the one chosen, whatever it receives).
-  const all = info?.devices ?? [];
-  const devices = all.filter((d) => d.number === device || (d.state === 'signal' && (!d.recorder || d.recorder === rec?.id)));
-  const checking = all.some((d) => d.state === 'checking');
-  // A new recorder starts on an input that has a signal.
-  const firstLive = all.find((d) => d.state === 'signal' && !d.recorder);
-  const chosen = all.find((d) => d.number === device);
-  useEffect(() => {
-    if (!rec && firstLive && (!chosen || chosen.state !== 'signal' || chosen.recorder)) set({ device: firstLive.number });
-  }, [firstLive?.number, chosen?.state, chosen?.recorder]); // eslint-disable-line react-hooks/exhaustive-deps
-  return (
-    <>
-      {info && (!info.sdk || !info.driver) && (
-        <div className="sc-space bad span2">
-          <strong>{t('Blackmagic’s Desktop Video driver is not installed on the server.')}</strong>
-          <span>{!info.driver ? t('Download Desktop Video for Linux from Blackmagic’s site on your computer, copy it to the server (scp … :~/) and run the install script again: it installs it, step by step. In a virtual machine, the card must first be passed through to it (PCI passthrough).') : t('This server was built without DeckLink support: install a release of Strata LiveCut.')}</span>
-        </div>
-      )}
       <Field
+        label={t('Source of the cockpit')}
         className="span2"
-        label={t('Input')}
-        hint={
-          all.length === 0
-            ? t('Cards are numbered from 1 in the order the driver sees them.')
-            : !all.some((d) => d.state === 'signal' && !d.recorder)
-              ? checking
-                ? t('Looking at the inputs…')
-                : t('No free input receives a signal now: plug a source in (Système › Matériel shows each input).')
-              : t('Only the inputs receiving a signal, and no other recorder uses, are listed.')
-        }
+        hint={!reachable ? <span className="sc-warn-text">{t('The cockpit does not answer: {why}', { why: error })}</span> : list && list.length === 0 ? t('No source in the cockpit yet: they are added in the cockpit (Settings › Hardware, Network streams).') : undefined}
       >
-        {all.length > 0 ? (
-          <Dropdown
-            value={String(device)}
-            options={devices.map((d) => ({
-              value: String(d.number),
-              label: inputLabel(d) + (d.present === false ? ` · ${t('not detected')}` : ''),
-              detail: d.state === 'signal' ? (d.format ? formatName(d.format, lang() === 'fr') : t('Signal')) : d.state === 'busy' ? t('Busy') : t('No signal'),
-            }))}
-            onChange={(v) => set({ device: Number(v) })}
-          />
-        ) : (
-          <NumberField value={device + 1} min={1} max={64} onChange={(v) => set({ device: Math.max(0, v - 1) })} />
-        )}
+        <Dropdown value={c.url} placeholder={t('Choose a source')} options={options} onChange={(v) => set({ url: v })} />
       </Field>
-      <Field label={t('Video input')}>
-        <Dropdown value={c.connection ?? 'auto'} options={DL_CONNECTIONS.map((v) => ({ value: v, label: dlConnection(v) }))} onChange={(v) => set({ connection: v })} />
-      </Field>
-      <Field
-        label={<>{t('Format')}<InfoTip text={t('Automatic works with the cards that detect the format of their input. Otherwise choose it: a wrong format gives no picture.')} /></>}
-        hint={
-          detected && c.videoMode !== 'auto' && c.videoMode !== detected ? (
-            <span className="sc-warn-text">
-              {t('The input receives {f}.', { f: dlMode(detected) })}{' '}
-              <button type="button" className="linklike" onClick={() => set({ videoMode: detected })}>
-                {t('Use it')}
-              </button>
-            </span>
-          ) : undefined
-        }
-      >
-        <Dropdown value={c.videoMode ?? 'auto'} options={DL_MODES.map((v) => ({ value: v, label: dlMode(v), detail: formatFamily(v) }))} onChange={(v) => set({ videoMode: v })} />
-      </Field>
-      <Field label={t('Audio input')}>
-        <Dropdown value={c.audioInput ?? 'auto'} options={DL_AUDIO_INPUTS.map((v) => ({ value: v, label: dlAudioInput(v) }))} onChange={(v) => set({ audioInput: v })} />
-      </Field>
-      <Field label={t('Audio channels')} group hint={tn(channels / 2, 'Recorded as {n} stereo track', 'Recorded as {n} stereo tracks')}>
-        <Segmented value={String(channels)} options={[2, 8, 16].map((n) => ({ value: String(n), label: String(n) }))} onChange={(v) => set({ audioChannels: Number(v) })} />
-      </Field>
-      <RateField c={c} set={set} />
-      <Field
-        label={<>{t('Recording bitrate')}<InfoTip text={t('The card gives raw pictures: the server encodes them in H.264 at this bitrate (about 1 to 2 processor cores per HD input, 4 to 8 in UHD). 25 Mb/s keeps the HD quality for clips; more takes more disk.')} /></>}
-        hint={
-          advised && advised !== c.bitrate ? (
-            <span>
-              {t('Advised for {f}: {n} Mb/s.', { f: dlMode(format), n: advised })}{' '}
-              <button type="button" className="linklike" onClick={() => set({ bitrate: advised })}>
-                {t('Use it')}
-              </button>
-            </span>
-          ) : undefined
-        }
-      >
-        <NumberField value={c.bitrate} min={5} max={200} step={1} suffix="Mb/s" onChange={(v) => set({ bitrate: v })} />
-      </Field>
+      {picked?.relay ? (
+        <p className="muted span2 sc-rm-note">{t('Recorded as the cockpit receives it: nothing is decoded or encoded again.')}</p>
+      ) : (
+        <>
+          {!mxl && <p className="sc-warn-text span2">{t('MXL is not available on this server: its pictures cannot be read.')}</p>}
+          <RateField c={c} set={set} />
+          <Field label={t('Recording bitrate')} hint={t('Its pictures and sound are encoded here (H.264, AAC), each stereo pair a track.')}>
+            <NumberField value={c.bitrate} min={5} max={200} step={1} suffix="Mb/s" onChange={(v) => set({ bitrate: v })} />
+          </Field>
+        </>
+      )}
     </>
   );
 }
 
-/** What a card's input receives now: a still every 2 s and its format. */
-function InputPreview({ device, connection, mode, onFormat }: { device: number; connection: string; mode: string; onFormat: (f: string) => void }) {
-  const [shot, setShot] = useState<{ src: string | null; format: string } | null>(null);
-  useEffect(() => {
-    let dead = false;
-    let timer = 0;
-    let last: string | null = null;
-    setShot(null);
-    const grab = async () => {
-      try {
-        const r = await fetch(`/api/decklink/${device}/preview.jpg?connection=${connection}&mode=${mode}&t=${Date.now()}`, { credentials: 'same-origin' });
-        if (dead) return;
-        if (r.status === 200) {
-          const src = URL.createObjectURL(await r.blob());
-          if (dead) return URL.revokeObjectURL(src);
-          const format = r.headers.get('x-format') ?? '';
-          if (last) URL.revokeObjectURL(last);
-          last = src;
-          setShot({ src, format });
-          onFormat(format);
-        } else {
-          setShot({ src: null, format: '' });
-          onFormat('');
-        }
-      } catch {
-        if (!dead) setShot({ src: null, format: '' });
-      }
-      if (!dead) timer = window.setTimeout(() => void grab(), 2000);
-    };
-    void grab();
-    return () => {
-      dead = true;
-      clearTimeout(timer);
-      if (last) URL.revokeObjectURL(last);
-    };
-  }, [device, connection, mode]); // eslint-disable-line react-hooks/exhaustive-deps
-  return (
-    <div className="sc-dlprev">
-      <div className="sc-dlprev-pic">
-        {shot?.src ? <img src={shot.src} alt="" /> : <span className="muted">{shot ? t('No signal on this input') : t('Looking at the input…')}</span>}
-        {shot?.src && <span className="sc-dlprev-live">{t('Preview')}</span>}
-      </div>
-      <span className={`sc-dlprev-state ${shot?.src ? 'on' : ''}`}>
-        {shot?.src ? (shot.format ? t('Signal: {f}', { f: formatName(shot.format, lang() === 'fr') }) : t('Signal')) : shot ? t('No signal') : ''}
-      </span>
-    </div>
-  );
-}
-
-/** A recorder's still, every 3 s. */
 function RecorderThumb({ id }: { id: string }) {
   const n = useTick(3000);
   const [ok, setOk] = useState(true);
@@ -1065,45 +768,35 @@ interface Probe {
 /** The settings being edited are those it records (its state, its picture are then its own). */
 function sameSource(rec: Recorder | null, c: Recorder): boolean {
   if (!rec || rec.protocol !== c.protocol) return false;
-  if (c.protocol === 'decklink') return rec.device === c.device;
   if (c.protocol === 'pattern') return rec.pattern === c.pattern && rec.videoMode === c.videoMode && rec.bitrate === c.bitrate && rec.name === c.name;
-  if (c.protocol === 'ndi') return rec.url === c.url && (rec.host ?? '') === (c.host ?? '');
   if (c.protocol === 'page') return rec.videoMode === c.videoMode && rec.bitrate === c.bitrate && (rec.audioChannels ?? 2) === (c.audioChannels ?? 2);
-  return rec.url === c.url && rec.mode === c.mode && rec.port === c.port && rec.iface === c.iface && (rec.variant ?? '') === (c.variant ?? '');
+  return rec.url === c.url;
 }
 
-/** The source as written can be tried: an address of its kind, a caller (a listening one waits for its source). */
 /** How each source's address is written (shown in its field). */
-const PLACEHOLDERS: Record<Protocol, string> = { udp: 'udp://239.1.1.1:5000', rtp: 'rtp://239.1.1.1:5004', rtmp: 'rtmp://server/live/key', srt: 'srt://server:9000', hls: 'https://server/live/stream.m3u8', web: 'https://www.youtube.com/watch?v=…', decklink: '', pattern: '', ndi: '', page: '' };
+const PLACEHOLDERS: Record<Protocol, string> = { core: '', web: 'https://www.youtube.com/watch?v=…', pattern: '', page: '' };
 
-/** The address as written, made usable: no spaces around it, the scheme added when left out
- * ("1.2.3.4:9000" → "srt://1.2.3.4:9000") or written in capitals. */
+/** The address as written, made usable: no spaces around it. */
 export function cleaned(c: Recorder): Recorder {
+  // A source of the cockpit: its key as it is.
+  if (c.protocol === 'core') return { ...c, url: c.url.trim() };
   // Spaces and invisible characters (pasted with it) are no part of an address.
   const url = c.url.replace(/[\s\u200B-\u200D\u2060\uFEFF]/g, '');
-  if (c.protocol === 'decklink' || c.protocol === 'web' || c.protocol === 'pattern' || c.protocol === 'page') return { ...c, url };
-  // An NDI name is kept as written ("MACHINE (Channel 1)").
-  if (c.protocol === 'ndi') return { ...c, url: c.url.trim() };
-  if (!url) return c;
-  const m = /^([a-z0-9]+):\/\//i.exec(url);
-  return { ...c, url: m ? m[1].toLowerCase() + url.slice(m[1].length) : `${c.protocol === 'hls' ? 'https' : c.protocol}://${url}` };
+  return { ...c, url };
 }
 
 function triable(c: Recorder): boolean {
-  if (c.protocol === 'decklink' || c.protocol === 'page') return false;
+  if (c.protocol === 'page') return false;
   if (c.protocol === 'pattern') return true;
-  if (c.protocol === 'ndi') return c.url.trim().length > 0;
-  if ((c.protocol === 'rtmp' || c.protocol === 'srt') && c.mode === 'listener') return false;
-  if (c.protocol === 'web') return /^https?:\/\/\S+\.\S+/.test(c.url) && platformOf(c.url) === 'youtube';
-  if (c.protocol === 'hls') return /^https?:\/\/\S+\.\S+/.test(c.url);
-  return new RegExp(`^${c.protocol}://\\S+`).test(c.url) && /[:.]/.test(c.url.slice(c.protocol.length + 3));
+  if (c.protocol === 'core') return c.url.trim().length > 0;
+  return /^https?:\/\/\S+\.\S+/.test(c.url) && platformOf(c.url) === 'youtube';
 }
 
 /** Tries the source a moment after it is written (and again when asked). */
 function useProbe(c: Recorder, on: boolean) {
   const [state, setState] = useState<{ busy: boolean; result: Probe | null; error: string }>({ busy: false, result: null, error: '' });
   const [again, setAgain] = useState(0);
-  const key = on ? JSON.stringify([c.protocol, c.url, c.mode, c.iface, c.latency, c.passphrase, (c.cookies ?? '').length, c.variant ?? '', c.pattern ?? '', c.videoMode ?? '', c.host ?? '', c.protocol === 'pattern' ? c.name : '', again]) : '';
+  const key = on ? JSON.stringify([c.protocol, c.url, (c.cookies ?? '').length, c.pattern ?? '', c.videoMode ?? '', c.protocol === 'pattern' ? c.name : '', again]) : '';
   useEffect(() => {
     if (!key) return setState({ busy: false, result: null, error: '' });
     let dead = false;
@@ -1123,33 +816,28 @@ function useProbe(c: Recorder, on: boolean) {
 }
 
 /** The right side of the recorder's window: what it receives, its technical details, its programme guide. */
-function RecorderSide({ c, rec, st, dl, detected, onFormat, probe }: { c: Recorder; rec: Recorder | null; st?: RecorderStatus; dl: DecklinkInfo | null; detected: string; onFormat: (f: string) => void; probe: ReturnType<typeof useProbe> }) {
+function RecorderSide({ c, rec, st, probe }: { c: Recorder; rec: Recorder | null; st?: RecorderStatus; probe: ReturnType<typeof useProbe> }) {
   const timezone = useApp((s) => s.timezone);
   const fr = lang() === 'fr';
-  const card = c.protocol === 'decklink';
-  const device = c.device ?? 0;
-  const input = card ? dl?.devices.find((d) => d.number === device) : undefined;
+  const core = useCoreSources((s) => s.list?.find((x) => x.key === c.url));
+  // A network stream the cockpit gives as it was sent: recorded as it is.
+  const asSent = c.protocol === 'core' && !!core?.relay;
   // The settings being edited are what it records: its state only while they are unchanged.
   const unchanged = sameSource(rec, c);
   const media = st && unchanged ? st.media : null;
-  const listening = (c.protocol === 'rtmp' || c.protocol === 'srt') && c.mode === 'listener';
   const tried = probe.result;
   const rows: [string, string][] = [];
-  if (c.protocol === 'pattern' || c.protocol === 'ndi' || c.protocol === 'page') {
+  if (c.protocol === 'pattern' || c.protocol === 'page' || (c.protocol === 'core' && !asSent)) {
     rows.push([t('Source'), sourceAddress(c) || '—']);
-    rows.push([t('Recording bitrate'), `${c.bitrate} Mb/s · ${c.cbr ? 'CBR' : 'VBR'} · H.264 / AAC`]);
-  } else if (card) {
-    rows.push([t('Input'), input ? inputLabel(input) : t('Input {n}', { n: device + 1 })]);
-    rows.push([t('Format'), detected ? formatName(detected, fr) : dlMode(c.videoMode ?? 'auto')]);
-    rows.push([t('Audio'), `${dlAudioInput(c.audioInput ?? 'auto')} · ${tn((c.audioChannels ?? 2) / 2, '{n} stereo track', '{n} stereo tracks')}`]);
+    if (core) rows.push([t('Kind'), kindLabel(core.kind)]);
     rows.push([t('Recording bitrate'), `${c.bitrate} Mb/s · ${c.cbr ? 'CBR' : 'VBR'} · H.264 / AAC`]);
   } else {
     rows.push([t('Source'), sourceAddress(c) || '—']);
-    if (c.protocol === 'srt') rows.push([t('Latency'), `${c.latency} ms`]);
+    if (asSent) rows.push([t('Recording'), t('As sent (MPEG-TS)')]);
   }
   if (media) {
     rows.push([t('Video'), [CODECS[media.codec] ?? media.codec.toUpperCase(), `${media.width}×${media.height}`, formatName(scanFormat(media), fr)].filter(Boolean).join(' · ')]);
-    if (!card) rows.push([t('Audio'), tn(media.audioTracks, '{n} track', '{n} tracks')]);
+    rows.push([t('Audio'), tn(media.audioTracks, '{n} track', '{n} tracks')]);
   } else if (tried) {
     const v = tried.video;
     if (v) {
@@ -1165,7 +853,7 @@ function RecorderSide({ c, rec, st, dl, detected, onFormat, probe }: { c: Record
     rows.push([t('State'), t(STATE_LABEL[st.state] ?? 'Stopped')]);
     if (st.state === 'recording' && st.bitrate) rows.push([t('Bitrate received'), bitrate(st.bitrate, locale())]);
   }
-  const ts = c.protocol === 'udp' || c.protocol === 'rtp' || c.protocol === 'srt';
+  const ts = asSent;
   const prog = (p: { name: string; start: number; end: number }) => `${clock(p.start, timezone).slice(0, 5)}–${clock(p.end, timezone).slice(0, 5)} ${p.name}`;
   return (
     <>
@@ -1173,9 +861,7 @@ function RecorderSide({ c, rec, st, dl, detected, onFormat, probe }: { c: Record
       {c.protocol !== 'page' && (
       <section className="sc-rm-sec">
         <h3>{t('Preview')}</h3>
-        {card ? (
-          <InputPreview device={device} connection={c.connection ?? 'auto'} mode={c.videoMode ?? 'auto'} onFormat={onFormat} />
-        ) : unchanged && rec ? (
+        {unchanged && rec ? (
           <RecorderThumb id={rec.id} />
         ) : (
           <div className="sc-dlprev">
@@ -1188,8 +874,6 @@ function RecorderSide({ c, rec, st, dl, detected, onFormat, probe }: { c: Record
                     ? probe.error
                       ? t(probe.error)
                       : ''
-                    : listening
-                    ? t('The source connects to this server: its picture shows as soon as it does, once the recorder is created.')
                     : probe.busy
                       ? c.protocol === 'web'
                         ? t('Reading the page and the live…')
@@ -1198,14 +882,16 @@ function RecorderSide({ c, rec, st, dl, detected, onFormat, probe }: { c: Record
                         ? t(probe.error)
                         : tried
                           ? t('This source has no picture.')
-                          : c.url.trim() && !triable(cleaned(c))
-                            ? t('Incomplete address: it is written as {example}.', { example: PLACEHOLDERS[c.protocol] })
-                            : t('Write the address of the source: it is tried at once.')}
+                          : c.protocol === 'core'
+                            ? t('Choose a source of the cockpit: its picture shows at once.')
+                            : c.url.trim() && !triable(cleaned(c))
+                              ? t('Incomplete address: it is written as {example}.', { example: PLACEHOLDERS[c.protocol] })
+                              : t('Write the address of the source: it is tried at once.')}
                 </span>
               )}
               {tried?.still && <span className="sc-dlprev-live">{t('Preview')}</span>}
             </div>
-            {!listening && c.protocol !== 'pattern' && triable(cleaned(c)) && (
+            {c.protocol !== 'pattern' && triable(cleaned(c)) && (
               <span className={`sc-dlprev-state ${tried ? 'on' : ''}`}>
                 {probe.busy ? t('Trying the source…') : tried ? t('The source answers') : probe.error ? t('The source does not answer') : ''}
                 <button type="button" className="linklike" disabled={probe.busy} onClick={probe.retry} style={{ marginLeft: 8 }}>
@@ -1252,7 +938,7 @@ function RecorderSide({ c, rec, st, dl, detected, onFormat, probe }: { c: Record
                   : t('The stream carries no programme guide.')
                 : rec
                   ? t('This source sends no programme guide (yet).')
-                  : t('Read from the stream once it is recorded (MPEG-TS: UDP, RTP, SRT).')}
+                  : t('Read from the stream once it is recorded (a network stream recorded as sent).')}
           </p>
         )}
       </section>

@@ -1,13 +1,14 @@
 // The app's own data, as the server sends it.
 
-export type Protocol = 'udp' | 'rtp' | 'rtmp' | 'srt' | 'hls' | 'web' | 'decklink' | 'pattern' | 'ndi' | 'page';
+/** `core`: a source of the Strata cockpit (its key in `url`: `stream-in/<id>`, `sdi/<card>/<n>`, `ndi-in/<name>`…). */
+export type Protocol = 'core' | 'web' | 'pattern' | 'page';
 
 /** A recorder's settings. */
 export interface Recorder {
   id: string;
   name: string;
   protocol: Protocol;
-  /** udp / rtp: the address received (udp://239.1.1.1:5000); rtmp / srt as caller: the address pulled. */
+  /** core: the source's key in the Strata cockpit; web: the live's address. */
   url: string;
   /** rtmp / srt: listen (the source pushes) or call (we pull). */
   mode: 'listener' | 'caller';

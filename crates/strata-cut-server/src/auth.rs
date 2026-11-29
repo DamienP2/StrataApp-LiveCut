@@ -240,7 +240,17 @@ impl<S: Send + Sync> FromRequestParts<S> for MaybeUser {
 }
 
 pub fn routes() -> Router<Shared> {
-    Router::new().route("/api/auth/state", get(state))
+    Router::new().route("/api/auth/state", get(state)).route("/api/people", get(people))
+}
+
+/// The Core's accounts, for the admins (the members of the groups, Système › Groupes).
+async fn people(State(s): State<Shared>, CurrentUser(me): CurrentUser) -> Result<Json<Vec<PublicUser>>, (StatusCode, String)> {
+    if !me.is_admin() {
+        return Err((StatusCode::FORBIDDEN, "you do not have the rights for this".into()));
+    }
+    let auth = s.auth.clone();
+    let list = tokio::task::spawn_blocking(move || auth.users()).await.unwrap_or_default();
+    Ok(Json(list.iter().map(User::public).collect()))
 }
 
 /// Le nom du serveur : celui du Core (`STRATA_SERVER_NAME`), sinon celui des réglages.

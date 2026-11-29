@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react';
 import { create } from 'zustand';
-import { pickedByHand, lang, setLang } from './i18n';
+import { setLang } from './i18n';
 import { setTheme } from './theme';
 import type { Recorder, RecorderStatus, Job } from './types';
 
@@ -33,6 +33,21 @@ export interface AuthState {
   localAccounts: 'none' | 'adminOnly' | 'all';
   /** The live shown in the app: its fixed delay (s), or null (the player's own). */
   liveDelay?: number | null;
+  /** The Strata cockpit (the Core), as the browser sees it: back, sign out. */
+  cockpit?: string | null;
+}
+
+/** The cockpit's address with `?logout=1` (the Core closes its session) or as it is. */
+export function cockpitUrl(logout = false): string {
+  const base = useApp.getState().auth?.cockpit || '/';
+  if (!logout) return base;
+  try {
+    const u = new URL(base, location.href);
+    u.searchParams.set('logout', '1');
+    return u.toString();
+  } catch {
+    return base;
+  }
 }
 
 export interface Toast {
@@ -64,8 +79,9 @@ export async function api<T = unknown>(method: string, path: string, body?: unkn
   if (body !== undefined) headers['Content-Type'] = raw ? (body as Blob).type || 'application/octet-stream' : 'application/json';
   const res = await fetch(path, { method, credentials: 'same-origin', headers, body: body === undefined ? undefined : raw ? (body as Blob) : JSON.stringify(body) });
   if (res.status === 401 && !path.startsWith('/api/auth/')) {
+    // The cockpit's session ended: the page asked again goes through the cockpit's sign-in.
     const a = useApp.getState().auth;
-    if (a?.user) useApp.setState({ auth: { ...a, user: null } }); // session expired → login page
+    if (a?.user) location.reload();
   }
   if (!res.ok) throw new ApiError(res.status, (await res.text()) || res.statusText);
   const text = await res.text();
@@ -108,8 +124,6 @@ interface AppStore {
   status: Record<string, RecorderStatus>;
   jobs: Job[];
   init: () => Promise<void>;
-  login: (username: string, password: string) => Promise<void>;
-  setup: (username: string, password: string, displayName: string) => Promise<void>;
   logout: () => Promise<void>;
   connect: () => void;
   toast: (message: string, kind?: 'info' | 'error') => void;
@@ -126,18 +140,6 @@ function applyUser(u: PublicUser | null) {
   if (!u) return;
   setLang(u.lang);
   setTheme(u.theme || 'dark');
-}
-
-/** After signing in: the language picked by hand on the login page wins and is saved. */
-async function adoptLang(u: PublicUser): Promise<PublicUser> {
-  if (pickedByHand() && u.lang !== lang()) {
-    try {
-      return await api<PublicUser>('PUT', '/api/me/lang', { lang: lang() });
-    } catch {
-      return u;
-    }
-  }
-  return u;
 }
 
 export const useApp = create<AppStore>((set, get) => ({
@@ -165,31 +167,13 @@ export const useApp = create<AppStore>((set, get) => ({
     }
   },
 
-  login: async (username, password) => {
-    const r = await api<{ user: PublicUser }>('POST', '/api/auth/login', { username, password });
-    const user = await adoptLang(r.user);
-    applyUser(user);
-    set((s) => ({ elsewhere: false, auth: { ...(s.auth as AuthState), needsSetup: false, user } }));
-  },
-
-  setup: async (username, password, displayName) => {
-    const r = await api<{ user: PublicUser }>('POST', '/api/auth/setup', { username, password, displayName });
-    const user = await adoptLang(r.user);
-    applyUser(user);
-    set((s) => ({ elsewhere: false, auth: { ...(s.auth as AuthState), needsSetup: false, user } }));
-  },
-
   logout: async () => {
     wanted = false;
     greeted = false;
     socket?.close();
     socket = null;
-    try {
-      await api('POST', '/api/auth/logout');
-    } catch {
-      /* */
-    }
-    set((s) => ({ connected: false, recorders: [], allRecorders: [], status: {}, jobs: [], auth: s.auth ? { ...s.auth, user: null } : s.auth }));
+    // The session is the cockpit's: it signs out there.
+    location.href = cockpitUrl(true);
   },
 
   connect: () => {

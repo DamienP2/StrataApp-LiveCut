@@ -5,31 +5,11 @@
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { t } from '../i18n';
-import { api, useApp, useChanged, type Role } from '../store';
+import { api, useApp, useChanged } from '../store';
 import { showError } from '../ui/serverError';
-
-export type SsoProvider = 'entra' | 'okta' | 'keycloak' | 'google' | 'other';
-
-export interface SsoConfig {
-  enabled: boolean;
-  provider: SsoProvider;
-  issuer: string;
-  clientId: string;
-  clientSecret: string;
-  groupsClaim: string;
-  groups: { group: string; role: Role }[];
-  defaultRole: Role | null;
-  localAccounts: 'none' | 'adminOnly' | 'all';
-  /** The e-mail domains allowed to sign in (empty: any; Google needs them). */
-  domains: string[];
-}
 
 export interface ServerConfig {
   name: string;
-  bind?: string | null;
-  trustedOrigins?: string[];
-  timezone: string;
-  security: { sso: SsoConfig; [k: string]: unknown };
   /** The app's own settings (recordingsDir, clipsDir…). */
   [k: string]: unknown;
 }
@@ -46,11 +26,9 @@ export interface SystemInfo {
   timezone: string;
   /** Admins only. */
   config?: ServerConfig;
-  interfaces: { name: string; ip: string }[];
 }
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
-const portOf = (bind: string | null | undefined) => bind?.split(':').pop() ?? '';
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 export function useServerConfig() {
@@ -96,7 +74,6 @@ export function useServerConfig() {
   const save = useCallback(async () => {
     const c = live.current.cfg;
     if (!c) return;
-    const oldBind = info?.bind;
     setSaving(true);
     try {
       await api('PUT', '/api/system/config', c);
@@ -111,18 +88,14 @@ export function useServerConfig() {
     for (let i = 0; i < 15; i++) {
       await sleep(1000);
       try {
-        const s = await api<SystemInfo>('GET', '/api/system');
-        take(s);
-        if (oldBind && portOf(oldBind) === location.port && portOf(s.bind) !== portOf(oldBind)) {
-          location.port = portOf(s.bind); // the page follows the new port
-        }
+        take(await api<SystemInfo>('GET', '/api/system'));
         break;
       } catch {
         /* still restarting */
       }
     }
     setSaving(false);
-  }, [info, take]);
+  }, [take]);
 
   const discard = useCallback(() => setCfgState(live.current.base), []);
 
