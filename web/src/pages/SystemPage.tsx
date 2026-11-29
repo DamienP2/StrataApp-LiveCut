@@ -1,9 +1,9 @@
 /* /settings/<section>: LiveCut's own settings, the list of sections on the left, the open one on the
- * right. What the Strata cockpit (the Core) does for every app is not here: the sources and the
+ * right. What Strata Core (the Core) does for every app is not here: the sources and the
  * destinations, the resources and the health, YouTube, the updates. */
 import { useDisplayPref } from '../displayPrefs';
 import { lazy, Suspense, useEffect, type ComponentType, type LazyExoticComponent } from 'react';
-import { HardDrive, KeyRound, RadioTower, SlidersHorizontal, Upload, UsersRound } from 'lucide-react';
+import { HardDrive, KeyRound, SlidersHorizontal, Upload, UsersRound } from 'lucide-react';
 import { t } from '../i18n';
 import { navigate } from '../router';
 import { can, useApp, type PublicUser } from '../store';
@@ -20,8 +20,8 @@ interface Section {
   page: LazyExoticComponent<ComponentType>;
 }
 
-/** Sections now part of another page (or of the Strata cockpit): their old addresses open another. */
-const MOVED: Record<string, string> = { performance: 'storage', health: 'storage', alerts: 'storage', resources: 'storage', updates: 'general', maintenance: 'general', youtube: 'sources', destinations: 'sources', users: 'groups', security: 'groups', hardware: 'sources' };
+/** Sections now part of another page (or of Strata Core): their old addresses open another. */
+const MOVED: Record<string, string> = { performance: 'storage', health: 'storage', alerts: 'storage', resources: 'storage', updates: 'general', maintenance: 'general', youtube: 'storage', destinations: 'storage', sources: 'storage', users: 'groups', security: 'groups', hardware: 'storage' };
 
 interface Group {
   title: string;
@@ -30,11 +30,10 @@ interface Group {
 
 export const SYSTEM: Group[] = [
   {
-    // The sources are the cockpit's (they come by themselves): here, how long each one keeps its
-    // loop and the bitrate it is recorded at.
+    // The sources are the Core's (they come by themselves; each one's loop and bitrate are set in
+    // the Control Room): here, the disks.
     title: 'Recordings',
     sections: [
-      { id: 'sources', label: 'Sources', icon: RadioTower, admin: true, page: page(() => import('./Recorders'), 'Recorders') },
       { id: 'storage', label: 'Storage', icon: HardDrive, admin: true, page: page(() => import('../settings/Storage'), 'Storage') },
     ],
   },
@@ -45,7 +44,7 @@ export const SYSTEM: Group[] = [
   {
     title: 'Access',
     sections: [
-      // The accounts, their groups and the sign-in are the Strata cockpit's: here, what each group may do.
+      // The accounts, their groups and the sign-in are Strata Core's: here, what each group may do.
       { id: 'groups', label: 'Groups', icon: UsersRound, admin: true, page: page(() => import('./Groups'), 'Groups') },
       { id: 'roles', label: 'Rights', icon: KeyRound, admin: true, page: page(() => import('../settings/Roles'), 'Roles') },
     ],
@@ -80,7 +79,7 @@ export function SystemPage({ section }: { section?: string }) {
   return (
     <SidePage
       className="sys-page"
-      wide={open?.id === 'sources' || open?.id === 'sends'}
+      wide={open?.id === 'sends'}
       nav={groups.map((g) => (
         <div key={g.title} className="sys-group">
           <NavSection title={t(g.title)} />

@@ -3,12 +3,12 @@
  * only during its slots (one day, or days of the week) and keeps its recordings some days,
  * instead of a rolling loop. A slot can be taken from the source's programme guide.
  */
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useDisplayPref } from '../displayPrefs';
-import { kindOf, SOURCE_KINDS } from '../ui/sourceKinds';
+import { byKind, kindOf, SOURCE_KINDS } from '../ui/sourceKinds';
 import { useShallow } from 'zustand/react/shallow';
-import { CalendarClock, ChevronLeft, ChevronRight, Plus, Trash2, TriangleAlert, Tv, WifiOff, X } from 'lucide-react';
+import { CalendarClock, ChevronLeft, ChevronRight, Pencil, Plus, Trash2, TriangleAlert, Tv, WifiOff, X } from 'lucide-react';
 import { api, can, serverEvents, serverNow, useApp } from '../store';
 import { locale, t, tc } from '../i18n';
 import { navigate } from '../router';
@@ -18,6 +18,7 @@ import { Dropdown } from '../ui/Dropdown';
 import { Segmented } from '../ui/fields';
 import { Field } from '../settings/ui';
 import { RecLogo } from '../ui/RecLogo';
+import { RecorderModal } from './Recorders';
 import { ContentFlags } from '../ui/ContentFlags';
 import type { Programme, Recorder, Slot } from '../types';
 import { explainGuard } from '../ui/guard';
@@ -69,7 +70,7 @@ export function Schedule() {
 
   // Every recorder can be programmed: a stopped one records during its slots.
   // A test pattern is not recorded (made live in the Streamer): not in the Régie.
-  const programmed = recorders.filter((r) => r.protocol !== 'pattern');
+  const programmed = byKind(recorders.filter((r) => r.protocol !== 'pattern'));
   // One kind of source only (its key), or all.
   const [kind, setKind] = useDisplayPref<string>('schedule.kind', 'all');
   const kinds = SOURCE_KINDS.filter((k) => programmed.some((r) => kindOf(r) === k.key));
@@ -406,6 +407,9 @@ const recMode = (r: Recorder): RecMode => (r.enabled ? 'continuous' : r.slotsOff
  * and name, and (as the role allows) REC | OFF: record it all the time, or stop. */
 function SourceHead({ rec, canRec, mayStop }: { rec: Recorder; canRec: boolean; mayStop: (r: Recorder) => boolean }) {
   const st = useApp((s) => s.status[rec.id]);
+  // An admin sets the source here: its bitrate, its logo (its name and kind are the Core's).
+  const admin = useApp((s) => can.admin(s.auth?.user));
+  const [editing, setEditing] = useState(false);
   const [busy, setBusy] = useState(false);
   const setMode = async (mode: 'slots') => {
     if (mode === 'slots' && !(await confirmDialog({ title: t('Stop recording “{name}”?', { name: rec.name }), message: t('What it recorded stays in its loop.'), confirm: t('Stop'), danger: true }))) return;
@@ -444,7 +448,13 @@ function SourceHead({ rec, canRec, mayStop }: { rec: Recorder; canRec: boolean; 
       <span className="sc-cal-info-name">
         <RecLogo rec={rec} size="sm" />
         <b title={rec.name}>{rec.name}</b>
+        {admin && (
+          <button type="button" className="icon-btn ghost sc-cal-edit" title={t('Recording settings')} aria-label={t('Recording settings')} onClick={() => setEditing(true)}>
+            <Pencil size={12} />
+          </button>
+        )}
       </span>
+      {editing && <RecorderModal rec={rec} onClose={() => setEditing(false)} />}
       {(rec.enabled ? mayStop(rec) : canRec) && (
         <span className="sc-recseg" role="group" aria-label="REC">
           <button type="button" className={`rec ${rec.enabled ? 'on' : ''}`} aria-pressed={rec.enabled} disabled={busy} data-tip={rec.enabled ? undefined : t('Record all the time: choose the loop')} onClick={(e) => !rec.enabled && recWithLoop(e, rec, (st?.measured ?? 0) / 1e6)}>
@@ -605,7 +615,6 @@ function Calendar({ recorders, slots, timezone, admin, canRec, mayStop, onOpen, 
   return (
     <div className="sc-cal">
       <div className="sc-cal-head">
-        <h1 className="sc-cal-title">{t('Schedule')}</h1>
         <button className="icon-btn ghost" title={t('Before')} onClick={() => go(-1)}>
           <ChevronLeft size={16} />
         </button>
@@ -666,8 +675,18 @@ function Calendar({ recorders, slots, timezone, admin, canRec, mayStop, onOpen, 
           });
           const tracks = Math.max(1, ends.length);
           const guide = guides[r.id] ?? [];
+          // A kind's first source: its kind's name above it (the sources go by kind).
+          const k = kindOf(r);
+          const head = recorders.findIndex((x) => kindOf(x) === k) === recorders.indexOf(r);
+          const kindName = SOURCE_KINDS.find((x) => x.key === k);
           return (
-            <div key={r.id} className="sc-cal-row">
+            <Fragment key={r.id}>
+            {head && kindName && (
+              <div className="sc-cal-group">
+                {kindName.icon} {t(kindName.label)}
+              </div>
+            )}
+            <div className="sc-cal-row">
               <SourceHead rec={r} canRec={canRec} mayStop={mayStop} />
               <div
                 className={`sc-cal-lane ${admin ? 'edit' : ''}`}
@@ -772,6 +791,7 @@ function Calendar({ recorders, slots, timezone, admin, canRec, mayStop, onOpen, 
                 {now >= from && now < to && <span className="sc-cal-now" style={{ left: `${x(now)}%` }} />}
               </div>
             </div>
+            </Fragment>
           );
         })}
       </div>

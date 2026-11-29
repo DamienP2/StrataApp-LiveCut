@@ -1,11 +1,11 @@
-// The sources of the Strata cockpit (the Core) a recorder may record: SDI inputs, ST 2110 flows,
+// The sources of Strata Core (the Core) a recorder may record: SDI inputs, ST 2110 flows,
 // NDI sources, network streams… (GET /api/core/sources, admins).
 import { create } from 'zustand';
 import { api } from './store';
 import { t } from './i18n';
 
 export interface CoreSource {
-  /** Its key in the cockpit: `stream-in/<id>`, `sdi/<card>/<n>`, `ndi-in/<name>`, `2110in/<id>`… */
+  /** Its key in the Core: `stream-in/<id>`, `sdi/<card>/<n>`, `ndi-in/<name>`, `2110in/<id>`… */
   key: string;
   label: string;
   /** `sdi`, `2110`, `stream`, `ndi`, `mxl`. */
@@ -15,7 +15,7 @@ export interface CoreSource {
   onDemand: boolean;
   /** Its sound flows. */
   audio: number;
-  /** A network stream the cockpit gives back as it was sent: recorded as it is. */
+  /** A network stream the Core gives back as it was sent: recorded as it is. */
   relay: boolean;
 }
 
@@ -37,7 +37,7 @@ export async function loadCoreSources() {
   }
 }
 
-/** The kind of a source of the cockpit, from its key. */
+/** The kind of a source of the Core, from its key. */
 export function coreKind(key: string): string {
   const k = key.split('/')[0];
   if (k === 'stream-in' || k === 'stream-out') return 'stream';
@@ -56,7 +56,7 @@ export function kindLabel(kind: string): string {
   return { sdi: t('SDI input'), '2110': 'ST 2110', ndi: 'NDI', stream: t('Network stream'), mxl: t('Flow of an app'), audio: 'AES67' }[kind] ?? kind;
 }
 
-/** A source's name in the cockpit (its key when it is not known, or no longer there). */
+/** A source's name in the Core (its key when it is not known, or no longer there). */
 export function coreLabel(key: string): string {
   return useCoreSources.getState().list?.find((s) => s.key === key)?.label ?? key;
 }

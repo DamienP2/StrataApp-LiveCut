@@ -1,30 +1,23 @@
-import { Fragment, useEffect, useMemo, useState } from 'react';
-import { useDisplayPref } from '../displayPrefs';
-import { useShallow } from 'zustand/react/shallow';
-import { CalendarClock, ChevronDown, Eraser, GripVertical, ImagePlus, MoreHorizontal, Pencil, Plus, RadioTower, Search, Square, Trash2, TriangleAlert, Tv, WifiOff, X } from 'lucide-react';
-import { api, can, serverNow, useApp } from '../store';
-import { RecLogo } from '../ui/RecLogo';
-import { ContentFlags } from '../ui/ContentFlags';
+import { Fragment, useEffect, useState } from 'react';
+import { ImagePlus, Plus, X } from 'lucide-react';
+import { api, useApp } from '../store';
 import { lang, locale, t, tn } from '../i18n';
-import { bitrate, clock, day, formatName, scanFormat } from '../tc';
-import { confirmDialog } from '../ui/dialogs';
+import { bitrate, clock, formatName, scanFormat } from '../tc';
 import { Dropdown } from '../ui/Dropdown';
 import { NumberField, Segmented } from '../ui/fields';
 import { Field } from '../settings/ui';
 import { InfoTip } from '../ui/InfoTip';
 import type { Protocol, Recorder, RecorderStatus } from '../types';
-import { clockOf, MASKED, useStreams, type StreamInfo } from '../streams';
+import { MASKED } from '../streams';
 import { explainGuard } from '../ui/guard';
 import { showError } from '../ui/serverError';
-import { gb, loopBytes, recWithLoop, type Space } from '../ui/RecLoop';
-import { SOURCE_KINDS } from '../ui/sourceKinds';
-import { coreKind, coreLabel, KIND_BADGE, kindLabel, loadCoreSources, useCoreSources } from '../coreSources';
-import { openContextMenu } from '../ui/ContextMenu';
+import { gb, loopBytes, type Space } from '../ui/RecLoop';
+import { coreLabel, kindLabel, loadCoreSources, useCoreSources } from '../coreSources';
 
-// SDI, ST 2110, NDI and network streams (SRT, RTMP, UDP, HLS…) are received by the Strata cockpit:
+// SDI, ST 2110, NDI and network streams (SRT, RTMP, UDP, HLS…) are received by Strata Core:
 // a recorder records one of its sources.
 const PROTOCOLS: { value: Protocol; label: string; detail: string }[] = [
-  { value: 'core', label: 'Source of the cockpit', detail: 'SDI · ST 2110 · NDI · SRT · RTMP · HLS' },
+  { value: 'core', label: 'Source of the Core', detail: 'SDI · ST 2110 · NDI · SRT · RTMP · HLS' },
   { value: 'web', label: 'YouTube', detail: 'youtube.com' },
   { value: 'pattern', label: 'Test pattern', detail: 'lip sync' },
   { value: 'page', label: 'Web page', detail: 'browser' },
@@ -58,15 +51,11 @@ export function platformOf(url: string): string {
   if (is('linkedin.com')) return 'linkedin';
   return 'web';
 }
-const PLATFORM_NAME: Record<string, string> = { youtube: 'YouTube', facebook: 'Facebook', instagram: 'Instagram', x: 'X', linkedin: 'LinkedIn', web: 'Web' };
-/** The badge on a recorder's picture: the protocol, or the platform of a web page. */
-const badge = (r: Recorder) => (r.protocol === 'web' ? PLATFORM_NAME[platformOf(r.url)] : r.protocol === 'core' ? KIND_BADGE[coreKind(r.url)] : r.protocol.toUpperCase());
-
 const CODECS: Record<string, string> = { h264: 'H.264', hevc: 'HEVC', mpeg2video: 'MPEG-2', mpeg4: 'MPEG-4', prores: 'ProRes', dnxhd: 'DNxHD' };
 
 /** Where the source sends or what we pull, as shown to people. */
 export function sourceAddress(r: Recorder): string {
-  if (r.protocol === 'core') return `${t('Cockpit')} · ${coreLabel(r.url)}`;
+  if (r.protocol === 'core') return `Core · ${coreLabel(r.url)}`;
   if (r.protocol === 'pattern') return `${t(PATTERNS.find((p) => p.value === r.pattern)?.label ?? 'Test pattern')} · ${formatName(r.videoMode ?? '1080i50', lang() === 'fr')}`;
   if (r.protocol === 'page') return `${t('Browser')} · ${formatName(r.videoMode ?? '1080p25', lang() === 'fr')}${(r.audioChannels ?? 2) > 0 ? ` · ${t('sound')}` : ''}`;
   return r.url;
@@ -83,12 +72,6 @@ async function reloadRecorders() {
 
 
 
-/** "23 h 41" */
-function hours(ms: number): string {
-  const m = Math.floor(ms / 60_000);
-  return `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, '0')}`;
-}
-
 /** Changes every `ms`: for images that refresh. */
 function useTick(ms: number) {
   const [n, setN] = useState(0);
@@ -99,424 +82,10 @@ function useTick(ms: number) {
   return n;
 }
 
-/** The page's groups: the kinds of sources. */
-const GROUPS = SOURCE_KINDS;
-
-export function Recorders() {
-  const { recorders, status, user } = useApp(useShallow((s) => ({ recorders: s.recorders, status: s.status, user: s.auth?.user })));
-  const admin = can.admin(user);
-  // The search and the filter stay as the user left them.
-  const [q, setQ] = useDisplayPref('recorders.q', '');
-  const [chip, setChip] = useDisplayPref<'all' | 'recording' | 'nosignal'>('recorders.filter', 'all');
-  /** The modal: a new recorder (from = the one duplicated), or one to edit. */
-  const [edit, setEdit] = useState<{ rec: Recorder | null; from?: Recorder; preset?: Partial<Recorder> } | null>(null);
-  // The cockpit's sources: their names on the cards.
-  useEffect(() => {
-    if (admin) void loadCoreSources();
-  }, [admin]);
-  const counts = {
-    all: recorders.length,
-    recording: recorders.filter((r) => status[r.id]?.state === 'recording').length,
-    nosignal: recorders.filter((r) => r.enabled && ['nosignal', 'error'].includes(status[r.id]?.state ?? '')).length,
-  };
-  // A kind of source only (its group's key), or all.
-  const [kind, setKind] = useDisplayPref<string>('recorders.kind', 'all');
-  const groupOf = (r: Recorder) => GROUPS.find((g) => g.protocols.includes(r.protocol))?.key ?? '';
-  const shown = recorders.filter((r) => {
-    if (kind !== 'all' && groupOf(r) !== kind) return false;
-    if (q && !`${r.name} ${sourceAddress(r)} ${r.protocol}`.toLowerCase().includes(q.toLowerCase())) return false;
-    if (chip === 'recording') return status[r.id]?.state === 'recording';
-    if (chip === 'nosignal') return r.enabled && ['nosignal', 'error'].includes(status[r.id]?.state ?? '');
-    return true;
-  });
-  // Which destinations each source is sent to now.
-  const streams = useStreams(3000);
-  // The groups in the order of their sources (the first of each), those still empty after.
-  const order = useMemo(() => {
-    const seen: string[] = [];
-    for (const r of recorders) {
-      const k = groupOf(r);
-      if (k && !seen.includes(k)) seen.push(k);
-    }
-    return [...seen, ...GROUPS.map((g) => g.key).filter((k) => !seen.includes(k))].map((k) => GROUPS.find((g) => g.key === k)!);
-  }, [recorders]); // eslint-disable-line react-hooks/exhaustive-deps
-  // The loops emptied: of the stopped sources, or of all (a test pattern keeps none).
-  const purge = async (all: boolean) => {
-    const list = recorders.filter((r) => r.protocol !== 'pattern' && status[r.id]?.oldest != null && (all || status[r.id]?.state !== 'recording'));
-    if (list.length === 0) {
-      useApp.getState().toast(t('No loop to empty'), 'info');
-      return;
-    }
-    const ok = await confirmDialog({
-      title: all ? t('Empty the loops of all the sources?') : t('Empty the loops of the stopped sources?'),
-      message: `${list.map((r) => r.name).join(', ')}\n\n${t('Everything recorded so far is deleted; the recordings go on. The clips stay.')}`,
-      confirm: tn(list.length, 'Empty {n} loop', 'Empty {n} loops'),
-      danger: true,
-    });
-    if (!ok) return;
-    let failed = 0;
-    for (const r of list) {
-      try {
-        await api('POST', `/api/recorders/${r.id}/clear`);
-      } catch {
-        failed++;
-      }
-    }
-    useApp.getState().toast(failed ? t('{n} loops could not be emptied', { n: failed }) : tn(list.length, '{n} loop emptied', '{n} loops emptied'));
-  };
-  // Dragged to put in order: a source inside its kind, or a kind among the others.
-  const [drag, setDrag] = useState<{ card?: string; group?: string } | null>(null);
-  const [over, setOver] = useState<{ id: string; before: boolean } | null>(null);
-  const inGroup = (k: string) => recorders.filter((r) => groupOf(r) === k);
-  const saveOrder = async (ids: string[]) => {
-    const byId = new Map(recorders.map((r) => [r.id, r]));
-    useApp.setState({ allRecorders: ids.map((id) => byId.get(id)!).filter(Boolean) });
-    try {
-      await api('PUT', '/api/recorders/order', ids);
-    } catch (e) {
-      showError(e);
-      void reloadRecorders();
-    }
-  };
-  const dropCard = (target: Recorder, before: boolean) => {
-    const id = drag?.card;
-    if (!id || id === target.id) return;
-    const k = groupOf(target);
-    const list = inGroup(k).filter((r) => r.id !== id);
-    const at = list.findIndex((r) => r.id === target.id) + (before ? 0 : 1);
-    list.splice(at, 0, recorders.find((r) => r.id === id)!);
-    void saveOrder(order.flatMap((g) => (g.key === k ? list : inGroup(g.key))).map((r) => r.id));
-  };
-  const dropGroup = (target: string, before: boolean) => {
-    const from = drag?.group;
-    if (!from || from === target) return;
-    const keys = order.map((g) => g.key).filter((k) => k !== from);
-    keys.splice(keys.indexOf(target) + (before ? 0 : 1), 0, from);
-    void saveOrder(keys.flatMap((k) => inGroup(k)).map((r) => r.id));
-  };
-  const half = (e: React.DragEvent, dir: 'x' | 'y') => {
-    const b = e.currentTarget.getBoundingClientRect();
-    return dir === 'x' ? e.clientX < b.left + b.width / 2 : e.clientY < b.top + b.height / 2;
-  };
-  const endDrag = () => {
-    setDrag(null);
-    setOver(null);
-  };
-  return (
-    <>
-      <div>
-        <div className="settings-head">
-          <div>
-            <h1>{t('Recorders')}</h1>
-            <p className="muted">
-              {tn(counts.all, '{n} recorder', '{n} recorders')} · {tn(counts.recording, '{n} recording', '{n} recording')}
-            </p>
-          </div>
-          <div className="spacer" />
-          {admin && recorders.length > 0 && (
-            <button
-              className="btn"
-              onClick={(e) =>
-                openContextMenu(e, [
-                  { label: t('Of the stopped sources'), icon: <Eraser size={14} />, onClick: () => void purge(false) },
-                  { label: t('Of all the sources'), icon: <Eraser size={14} />, danger: true, onClick: () => void purge(true) },
-                ])
-              }
-            >
-              <Eraser size={14} /> {t('Empty the loops')} <ChevronDown size={12} />
-            </button>
-          )}
-        </div>
-        {recorders.length > 0 && (
-          <div className="media-toolbar">
-            <label className="search">
-              <Search size={14} />
-              <input value={q} placeholder={t('Search recorders')} onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => e.stopPropagation()} />
-            </label>
-            <div className="asr-chips">
-              <button className={`asr-chip ${chip === 'all' ? 'on' : ''}`} onClick={() => setChip('all')}>
-                {t('All recorders')} <span className="asr-chip-n">{counts.all}</span>
-              </button>
-              <button className={`asr-chip ${chip === 'recording' ? 'on' : ''}`} onClick={() => setChip('recording')}>
-                {t('Recording')} <span className="asr-chip-n">{counts.recording}</span>
-              </button>
-              {counts.nosignal > 0 && (
-                <button className={`asr-chip ${chip === 'nosignal' ? 'on' : ''}`} onClick={() => setChip('nosignal')}>
-                  {t('No signal')} <span className="asr-chip-n">{counts.nosignal}</span>
-                </button>
-              )}
-            </div>
-          </div>
-        )}
-        {recorders.length > 0 && (
-          <div className="asr-chips src-kinds">
-            <button className={`asr-chip ${kind === 'all' ? 'on' : ''}`} onClick={() => setKind('all')}>
-              {t('All kinds')}
-            </button>
-            {order
-              .filter((g) => inGroup(g.key).length > 0)
-              .map((g) => (
-                <button key={g.key} className={`asr-chip ${kind === g.key ? 'on' : ''}`} onClick={() => setKind(kind === g.key ? 'all' : g.key)}>
-                  {g.icon} {t(g.label)} <span className="asr-chip-n">{inGroup(g.key).length}</span>
-                </button>
-              ))}
-          </div>
-        )}
-        {shown.length === 0 && (q || chip !== 'all' || kind !== 'all') && (
-          <div className="empty big">
-            <Search size={22} />
-            <p>{t('No match')}</p>
-          </div>
-        )}
-        {shown.length === 0 && !q && chip === 'all' && (
-          <div className="empty big">
-            <RadioTower size={22} />
-            <p>{t('No recorder')}</p>
-            <p className="muted">{t('The sources of the Strata cockpit come here by themselves (SDI, ST 2110, NDI, network streams, YouTube…).')}</p>
-          </div>
-        )}
-        {/* By kind of source: each group with its count and its own « + ». */}
-        {order.map((g) => {
-          const mine = shown.filter((r) => g.protocols.includes(r.protocol));
-          if (!mine.length) return null;
-          const dropHere = drag?.group && over?.id === `g:${g.key}`;
-          return (
-            <section
-              key={g.key}
-              className={`src-group ${drag?.group === g.key ? 'dragging' : ''} ${dropHere ? (over.before ? 'drop-before' : 'drop-after') : ''}`}
-              onDragOver={(e) => {
-                if (!drag?.group) return;
-                e.preventDefault();
-                setOver({ id: `g:${g.key}`, before: half(e, 'y') });
-              }}
-              onDrop={(e) => {
-                e.preventDefault();
-                if (drag?.group) dropGroup(g.key, half(e, 'y'));
-                endDrag();
-              }}
-            >
-              <header className="src-group-head">
-                {admin && (
-                  <span
-                    className="src-grip"
-                    draggable
-                    data-tip={t('Drag to put the kinds in order')}
-                    onDragStart={(e) => {
-                      e.dataTransfer.effectAllowed = 'move';
-                      e.dataTransfer.setData('text/plain', g.key);
-                      setDrag({ group: g.key });
-                    }}
-                    onDragEnd={endDrag}
-                  >
-                    <GripVertical size={14} />
-                  </span>
-                )}
-                <span className="src-group-ico">{g.icon}</span>
-                <h2>{t(g.label)}</h2>
-                <span className="src-group-n">{mine.length}</span>
-                <span className="src-group-line" />
-              </header>
-              <div className="src-grid">
-                {mine.map((r) => (
-                  <div
-                    key={r.id}
-                    className={`src-slot ${drag?.card === r.id ? 'dragging' : ''} ${drag?.card && over?.id === r.id ? (over.before ? 'drop-before' : 'drop-after') : ''}`}
-                    draggable={admin}
-                    onDragStart={(e) => {
-                      if ((e.target as HTMLElement).closest('button, input, a')) return e.preventDefault();
-                      e.dataTransfer.effectAllowed = 'move';
-                      e.dataTransfer.setData('text/plain', r.id);
-                      setDrag({ card: r.id });
-                    }}
-                    onDragEnd={endDrag}
-                    onDragOver={(e) => {
-                      // A source moves inside its kind only.
-                      const from = drag?.card ? recorders.find((x) => x.id === drag.card) : null;
-                      if (!from || groupOf(from) !== g.key) return;
-                      e.preventDefault();
-                      e.stopPropagation();
-                      setOver({ id: r.id, before: half(e, 'x') });
-                    }}
-                    onDrop={(e) => {
-                      if (!drag?.card) return;
-                      e.preventDefault();
-                      e.stopPropagation();
-                      dropCard(r, half(e, 'x'));
-                      endDrag();
-                    }}
-                  >
-                    <RecorderCard rec={r} st={status[r.id]} admin={admin} streams={streams.filter((x) => x.source === r.id)} onEdit={() => setEdit({ rec: r })} />
-                  </div>
-                ))}
-              </div>
-            </section>
-          );
-        })}
-      </div>
-      {edit && <RecorderModal rec={edit.rec} from={edit.from} preset={edit.preset} onClose={() => setEdit(null)} />}
-    </>
-  );
-}
-
 const STATE_LABEL: Record<string, string> = { recording: 'Recording', nosignal: 'No signal', starting: 'Connecting…', off: 'Stopped', error: 'Error', waiting: 'Programmed' };
-const STATE_TONE: Record<string, string> = { recording: 'ok', nosignal: 'warn', starting: 'warn', off: '', error: 'bad', waiting: 'plan' };
-
-function RecorderCard({ rec, st, admin, streams, onEdit }: { rec: Recorder; st?: RecorderStatus; admin: boolean; streams: StreamInfo[]; onEdit: () => void }) {
-  // A source of the cockpit comes back by itself while the cockpit has it: removed only once gone.
-  const coreList = useCoreSources((s) => s.list);
-  const inCore = rec.protocol === 'core' && !!coreList?.some((x) => x.key === rec.url);
-  const { toast, timezone } = useApp(useShallow((s) => ({ toast: s.toast, timezone: s.timezone })));
-  const tick = useTick(2000);
-  const [img, setImg] = useState(true);
-  const state = st?.state ?? 'off';
-  const recording = state === 'recording';
-  useEffect(() => setImg(true), [tick]);
-  // The loop alone (what programmed slots recorded before it is kept apart).
-  const from = st && st.loopFrom !== undefined ? st.loopFrom : st?.oldest;
-  const have = from && st?.newest ? st.newest - from : 0;
-  const fill = Math.min(100, (have / (rec.loopHours * 3_600_000)) * 100);
-  const m = st?.media;
-  const fmt = [scanFormat(m), m ? CODECS[m.codec] ?? m.codec.toUpperCase() : '', recording && st?.bitrate ? bitrate(st.bitrate, locale()) : ''].filter(Boolean).join(' · ');
-
-  // REC: records all the time, with the loop chosen then; Stop: only during its slots (as in the Régie).
-  const stop = async () => {
-    if (!(await confirmDialog({ title: t('Stop recording “{name}”?', { name: rec.name }), message: t('What it recorded stays in its loop.'), confirm: t('Stop'), danger: true }))) return;
-    try {
-      await api('POST', `/api/recorders/${rec.id}/recording`, { mode: 'slots' });
-    } catch (e) {
-      if (!explainGuard(e)) showError(e);
-    }
-  };
-  const clearLoop = async () => {
-    if (!(await confirmDialog({ title: t('Empty the loop of “{name}”?', { name: rec.name }), message: t('Everything recorded so far is deleted; the recording goes on. The clips stay.'), confirm: t('Empty the loop'), danger: true }))) return;
-    try {
-      await api('POST', `/api/recorders/${rec.id}/clear`);
-      toast(t('Loop emptied'));
-    } catch (e) {
-      showError(e);
-    }
-  };
-  const remove = async () => {
-    if (!(await confirmDialog({ title: t('Delete the recorder “{name}”?', { name: rec.name }), message: t('Its loop is deleted too. The clips stay.'), confirm: t('Delete'), danger: true }))) return;
-    try {
-      await api('DELETE', `/api/recorders/${rec.id}`);
-    } catch (e) {
-      showError(e);
-    }
-    void reloadRecorders();
-  };
-
-  // A test pattern: made live in the Streamer only, never recorded.
-  const live = rec.protocol === 'pattern';
-  const more = (e: React.MouseEvent) =>
-    openContextMenu(e, [
-      ...(live ? [] : [{ label: t('Empty the loop'), icon: <Eraser size={14} />, disabled: !st?.oldest, onClick: () => void clearLoop() }]),
-      'sep',
-      { label: inCore ? t('Delete (still in the cockpit)') : t('Delete'), icon: <Trash2 size={14} />, danger: true, disabled: inCore, onClick: () => void remove() },
-    ]);
-  // One line under the name: the programme on air, else the slot, else the next one.
-  const info = st?.onAir
-    ? { icon: <Tv size={11} />, name: st.onAir.name, time: `${clock(st.onAir.start, timezone).slice(0, 5)}–${clock(st.onAir.end, timezone).slice(0, 5)}`, dim: false }
-    : !rec.enabled && st?.slot
-      ? { icon: <CalendarClock size={11} />, name: st.slot.name || t('Programmed slot'), time: t('until {h}', { h: clock(st.slot.end, timezone).slice(0, 5) }), dim: false }
-      : !rec.enabled && st?.nextSlot
-        ? { icon: <CalendarClock size={11} />, name: st.nextSlot.name || t('Programmed slot'), time: `${day(st.nextSlot.start, timezone, locale())} ${clock(st.nextSlot.start, timezone).slice(0, 5)}`, dim: true }
-        : st?.next
-          ? { icon: <Tv size={11} />, name: t('Next: {name}', { name: st.next.name }), time: clock(st.next.start, timezone).slice(0, 5), dim: true }
-          : null;
-
-  return (
-    <article className={`src-card ${recording ? 'rec' : ''}`}>
-      <div className="src-thumb">
-        {img && state !== 'off' ? <img src={`/api/recorders/${rec.id}/thumb.jpg?v=${recording ? tick : 0}`} alt="" onError={() => setImg(false)} /> : <div className="sc-pic lost" />}
-        {(state === 'nosignal' || state === 'error') && (
-          <span className="src-onpic bad" data-tip={state === 'error' ? t('Error') : t('No signal')}>
-            {state === 'error' ? <TriangleAlert size={14} /> : <WifiOff size={14} />}
-          </span>
-        )}
-        {state === 'starting' && <span className="src-onpic" data-tip={t('Connecting…')}><span className="src-spin" /></span>}
-        {recording && <ContentFlags st={st} />}
-      </div>
-      <div className="src-body">
-        <div className="src-title">
-          <span className={`nav-dot ${recording ? 'ok' : state === 'off' || state === 'waiting' ? '' : state === 'error' ? 'bad' : 'warn'}`} />
-          <RecLogo rec={rec} size="sm" />
-          <strong title={[sourceAddress(rec), fmt].filter(Boolean).join('\n')}>{rec.name}</strong>
-          {rec.protocol === 'web' && <span className="src-badge">{badge(rec)}</span>}
-          {live ? (
-            <span className={`sc-state ${recording ? 'ok' : ''}`}>{recording ? t('Live in the Streamer') : t('Streamer only')}</span>
-          ) : recording ? (
-            <span className="sc-state rec">
-              <span className="sc-rec" />
-              REC
-            </span>
-          ) : (
-            <span className={`sc-state ${STATE_TONE[state] ?? ''}`}>{t(STATE_LABEL[state] ?? 'Stopped')}</span>
-          )}
-        </div>
-        <div className="src-sub">
-          <span className="src-addr">{sourceAddress(rec) || fmt}</span>
-        </div>
-        {state === 'error' && st?.message ? (
-          <span className="src-line bad" title={st.message}>
-            <TriangleAlert size={11} /> <span className="src-line-name">{t(st.message)}</span>
-          </span>
-        ) : streams.length > 0 ? (
-          <span className="src-line air">
-            <span className="sc-rec" />
-            <span className="src-line-name">{tn(streams.length, 'Sent to {n} destination', 'Sent to {n} destinations')}</span>
-            {streams[0].liveSince ? <span className="src-line-time">{clockOf(serverNow() - streams[0].liveSince)}</span> : null}
-          </span>
-        ) : info ? (
-          <span className={`src-line ${info.dim ? 'dim' : ''}`}>
-            {info.icon} <span className="src-line-name">{info.name}</span>
-            <span className="src-line-time">{info.time}</span>
-          </span>
-        ) : (
-          <span className="src-line dim" />
-        )}
-        {!live && (
-        <div className="src-loop" title={t('Loop')}>
-          <span className="perf-bar tone-accent">
-            <span className="perf-bar-fill" style={{ transform: `translateX(${fill - 100}%)` }} />
-          </span>
-          <span className="src-loop-v">
-            <b>{hours(have)}</b> / {rec.loopHours} h
-          </span>
-        </div>
-        )}
-      </div>
-      {admin && (
-        <div className="src-actions">
-          {live ? null : rec.enabled ? (
-            <button type="button" className="btn small stop-btn" onClick={() => void stop()}>
-              <Square size={10} /> {t('Stop')}
-            </button>
-          ) : (
-            <button type="button" className="btn small sc-cal-start" data-tip={t('Record all the time: choose the loop')} onClick={(e) => recWithLoop(e, rec, (st?.measured ?? 0) / 1e6)}>
-              <span className="sc-rec" /> REC <ChevronDown size={11} className="src-caret" />
-            </button>
-          )}
-          <div className="src-icons">
-            <button className="icon-btn ghost" data-tip={t('Edit')} aria-label={t('Edit')} onClick={onEdit}>
-              <Pencil size={14} />
-            </button>
-            <button className="icon-btn ghost" data-tip={t('More')} aria-label={t('More')} onClick={more}>
-              <MoreHorizontal size={14} />
-            </button>
-          </div>
-        </div>
-      )}
-    </article>
-  );
-}
-
-// Declarative: a new source does not record by itself (REC in Programmation).
 const blank: Recorder = { id: '', name: '', protocol: 'core', url: '', mode: 'caller', port: 0, path: '', latency: 500, passphrase: '', iface: '', loopHours: 24, bitrate: 25, enabled: false };
 
-
-
-function RecorderModal({ rec, from, preset, onClose }: { rec: Recorder | null; from?: Recorder; preset?: Partial<Recorder>; onClose: () => void }) {
+export function RecorderModal({ rec, from, preset, onClose }: { rec: Recorder | null; from?: Recorder; preset?: Partial<Recorder>; onClose: () => void }) {
   const status = useApp((s) => s.status);
   const [space, setSpace] = useState<Space | null>(null);
   useEffect(() => {
@@ -581,17 +150,19 @@ function RecorderModal({ rec, from, preset, onClose }: { rec: Recorder | null; f
     <div className="modal-back" onPointerDown={onClose}>
       <form className="modal xwide sc-rm" onPointerDown={(e) => e.stopPropagation()} onSubmit={(e) => { e.preventDefault(); void save(); }}>
         <header>
-          <h2>{rec ? t('Edit {name}', { name: rec.name }) : from ? t('Duplicate {name}', { name: from.name }) : t('New recorder')}</h2>
+          <h2>{rec ? `${t('Recording settings')} · ${rec.name}` : from ? t('Duplicate {name}', { name: from.name }) : t('New recorder')}</h2>
           <button type="button" className="icon-btn ghost" title={t('Close')} onClick={onClose}>
             <X size={16} />
           </button>
         </header>
         <div className="sc-rm-body">
         <div className="sc-rm-form set-grid two">
-          {/* A source of the cockpit: its name is the cockpit's (taken again as it changes there). */}
-          <Field label={t('Name')} className={c.protocol === 'core' ? 'span2' : undefined} hint={c.protocol === 'core' ? t('Its name in the cockpit.') : undefined}>
-            <input value={c.name} autoFocus readOnly={c.protocol === 'core'} onChange={(e) => set({ name: e.target.value })} />
-          </Field>
+          {/* A source of the Core: its name is the Core's (taken again as it changes there). */}
+          {c.protocol !== 'core' && (
+            <Field label={t('Name')}>
+              <input value={c.name} autoFocus onChange={(e) => set({ name: e.target.value })} />
+            </Field>
+          )}
           {c.protocol !== 'core' && (
             <Field label={t('Source')} group>
               <Dropdown value={c.protocol} disabled options={PROTOCOLS.map((p) => ({ value: p.value, label: t(p.label), detail: t(p.detail) }))} onChange={(v) => set(switchTo(c, v as Protocol))} />
@@ -662,6 +233,11 @@ function RecorderModal({ rec, from, preset, onClose }: { rec: Recorder | null; f
               </div>
             </Field>
           )}
+          {c.protocol !== 'pattern' && (
+            <Field label={t('Loop')} hint={t('What it keeps when it records all the time: the oldest is deleted as it goes.')}>
+              <NumberField value={c.loopHours} min={1} max={720} step={1} suffix="h" onChange={(v) => set({ loopHours: Math.round(v) })} />
+            </Field>
+          )}
           <LogoField rec={rec} change={logo} onChange={setLogo} />
         </div>
         <aside className="sc-rm-side">
@@ -694,7 +270,7 @@ function RecorderModal({ rec, from, preset, onClose }: { rec: Recorder | null; f
   );
 }
 
-/** A source of the cockpit: chosen in its list (its picture beside), and, when the cockpit does
+/** A source of the Core: chosen in its list (its picture beside), and, when the Core does
  * not give it as it was sent, the bitrate it is encoded at here. */
 function CoreFields({ c, set, fixed }: { c: Recorder; set: (patch: Partial<Recorder>) => void; fixed?: boolean }) {
   const { list, reachable, mxl, error } = useCoreSources();
@@ -705,18 +281,20 @@ function CoreFields({ c, set, fixed }: { c: Recorder; set: (patch: Partial<Recor
   }, []);
   const picked = list?.find((x) => x.key === c.url);
   const options = (list ?? []).map((x) => ({ value: x.key, label: x.label, detail: [kindLabel(x.kind), x.way === 'out' ? t('sent') : x.way === 'app' ? t('app') : '', x.relay ? t('as sent') : ''].filter(Boolean).join(' · ') }));
-  if (c.url && !picked) options.push({ value: c.url, label: c.url, detail: t('not in the cockpit now') });
+  if (c.url && !picked) options.push({ value: c.url, label: c.url, detail: t('not in the Core now') });
   return (
     <>
+      {!fixed && (
       <Field
-        label={t('Source of the cockpit')}
+        label={t('Source of the Core')}
         className="span2"
-        hint={!reachable ? <span className="sc-warn-text">{t('The cockpit does not answer: {why}', { why: error })}</span> : list && list.length === 0 ? t('No source in the cockpit yet: they are added in the cockpit (Settings › Hardware, Network streams).') : undefined}
+        hint={!reachable ? <span className="sc-warn-text">{t('The Core does not answer: {why}', { why: error })}</span> : list && list.length === 0 ? t('No source in the Core yet: they are added in the Core (Settings › Hardware, Network streams).') : undefined}
       >
-        <Dropdown value={c.url} disabled={fixed} placeholder={t('Choose a source')} options={options} onChange={(v) => set({ url: v })} />
+        <Dropdown value={c.url} placeholder={t('Choose a source')} options={options} onChange={(v) => set({ url: v })} />
       </Field>
+      )}
       {picked?.relay ? (
-        <p className="muted span2 sc-rm-note">{t('Recorded as the cockpit receives it: nothing is decoded or encoded again.')}</p>
+        <p className="muted span2 sc-rm-note">{t('Recorded as the Core receives it: nothing is decoded or encoded again.')}</p>
       ) : (
         <>
           {!mxl && <p className="sc-warn-text span2">{t('MXL is not available on this server: its pictures cannot be read.')}</p>}
@@ -768,7 +346,7 @@ const PLACEHOLDERS: Record<Protocol, string> = { core: '', web: 'https://www.you
 
 /** The address as written, made usable: no spaces around it. */
 export function cleaned(c: Recorder): Recorder {
-  // A source of the cockpit: its key as it is.
+  // A source of the Core: its key as it is.
   if (c.protocol === 'core') return { ...c, url: c.url.trim() };
   // Spaces and invisible characters (pasted with it) are no part of an address.
   const url = c.url.replace(/[\s\u200B-\u200D\u2060\uFEFF]/g, '');
@@ -810,7 +388,7 @@ function RecorderSide({ c, rec, st, probe }: { c: Recorder; rec: Recorder | null
   const timezone = useApp((s) => s.timezone);
   const fr = lang() === 'fr';
   const core = useCoreSources((s) => s.list?.find((x) => x.key === c.url));
-  // A network stream the cockpit gives as it was sent: recorded as it is.
+  // A network stream the Core gives as it was sent: recorded as it is.
   const asSent = c.protocol === 'core' && !!core?.relay;
   // The settings being edited are what it records: its state only while they are unchanged.
   const unchanged = sameSource(rec, c);
@@ -843,7 +421,8 @@ function RecorderSide({ c, rec, st, probe }: { c: Recorder; rec: Recorder | null
     rows.push([t('State'), t(STATE_LABEL[st.state] ?? 'Stopped')]);
     if (st.state === 'recording' && st.bitrate) rows.push([t('Bitrate received'), bitrate(st.bitrate, locale())]);
   }
-  const ts = asSent;
+  // A network stream of the Core: the Core reads its guide (now and next), recorded or not.
+  const ts = asSent || (c.protocol === 'core' && c.url.startsWith('stream-in/'));
   const prog = (p: { name: string; start: number; end: number }) => `${clock(p.start, timezone).slice(0, 5)}–${clock(p.end, timezone).slice(0, 5)} ${p.name}`;
   return (
     <>
@@ -873,7 +452,7 @@ function RecorderSide({ c, rec, st, probe }: { c: Recorder; rec: Recorder | null
                         : tried
                           ? t('This source has no picture.')
                           : c.protocol === 'core'
-                            ? t('Choose a source of the cockpit: its picture shows at once.')
+                            ? t('Choose a source of the Core: its picture shows at once.')
                             : c.url.trim() && !triable(cleaned(c))
                               ? t('Incomplete address: it is written as {example}.', { example: PLACEHOLDERS[c.protocol] })
                               : t('Write the address of the source: it is tried at once.')}
@@ -922,6 +501,8 @@ function RecorderSide({ c, rec, st, probe }: { c: Recorder; rec: Recorder | null
           <p className="muted sc-rm-note">
             {!ts
               ? t('This kind of source carries no programme guide.')
+              : c.protocol === 'core'
+                ? t('No programme guide in this stream (yet).')
               : tried
                 ? tried.epg
                   ? t('The stream carries a programme guide: it is read once recording.')
