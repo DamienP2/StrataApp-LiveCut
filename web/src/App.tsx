@@ -75,10 +75,11 @@ function HelpButton({ on }: { on: boolean }) {
   );
 }
 
+/** A page in the rail on the left: its icon, its name in the tooltip (as in Strata Probe). */
 function Tab({ on, icon, label, path, dot, count }: { on: boolean; icon: React.ReactNode; label: string; path: string; dot?: boolean; count?: number }) {
   return (
-    <button type="button" className={on ? 'on' : ''} aria-current={on ? 'page' : undefined} onClick={() => void navigate(path)}>
-      {icon} <span className="tab-label">{label}</span>
+    <button type="button" className={on ? 'on' : ''} aria-current={on ? 'page' : undefined} aria-label={label} data-tip={label} onClick={() => void navigate(path)}>
+      {icon}
       {dot && <span className="nav-dot warn" />}
       {!!count && <span className="tab-count">{count}</span>}
     </button>
@@ -138,6 +139,8 @@ function Shell({ route }: { route: Route }) {
     default:
       page = null;
   }
+  // The page's name, in the middle of the top bar.
+  const title = { schedule: t('Schedule'), extract: t('Extraction'), streamer: t('Streamer'), clips: t('Clips'), system: t('Settings'), help: t('Help') }[route.page as string] ?? '';
   if (nothing) {
     page = (
       <div className="no-rights">
@@ -152,20 +155,31 @@ function Shell({ route }: { route: Route }) {
     <>
       <nav className="topbar">
         <Brand />
-        <div className="tabs home-tabs">
-          {pages.schedule && <Tab on={route.page === 'schedule'} icon={<CalendarClock size={14} />} label={t('Schedule')} path="/schedule" />}
-          {pages.extract && <Tab on={route.page === 'extract'} icon={<Scissors size={14} />} label={t('Extraction')} path="/extract" />}
-          {streamer && <Tab on={route.page === 'streamer'} icon={<Radio size={14} />} label={t('Streamer')} path="/streamer" />}
-          {pages.clips && <Tab on={route.page === 'clips'} icon={<Clapperboard size={14} />} label={t('Clips')} path="/clips" count={extracting} />}
-          {system && <Tab on={route.page === 'system'} icon={<Settings size={14} />} label={t('Settings')} path="/settings" />}
-        </div>
+        <div className="lc-title">{title}</div>
         <div className="spacer" />
         <StatusPill />
         {!nothing && <HelpButton on={route.page === 'help'} />}
         <UserMenu named />
       </nav>
-      <div className="content">
-        <Suspense fallback={<div className="loading">{t('Loading…')}</div>}>{page}</Suspense>
+      <div className="lc-body">
+        {!nothing && (
+          <aside className="lc-rail" aria-label={t('Pages')}>
+            {pages.schedule && <Tab on={route.page === 'schedule'} icon={<CalendarClock size={19} />} label={t('Schedule')} path="/schedule" />}
+            {pages.extract && <Tab on={route.page === 'extract'} icon={<Scissors size={19} />} label={t('Extraction')} path="/extract" />}
+            {streamer && <Tab on={route.page === 'streamer'} icon={<Radio size={19} />} label={t('Streamer')} path="/streamer" />}
+            {pages.clips && <Tab on={route.page === 'clips'} icon={<Clapperboard size={19} />} label={t('Clips')} path="/clips" count={extracting} />}
+            <span className="spacer" />
+            {system && (
+              <>
+                <span className="lc-rail-sep" />
+                <Tab on={route.page === 'system'} icon={<Settings size={18} />} label={t('Settings')} path="/settings" />
+              </>
+            )}
+          </aside>
+        )}
+        <div className="content">
+          <Suspense fallback={<div className="loading">{t('Loading…')}</div>}>{page}</Suspense>
+        </div>
       </div>
     </>
   );

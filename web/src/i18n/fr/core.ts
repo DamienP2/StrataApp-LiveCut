@@ -33,4 +33,5 @@ export const core: Record<string, string> = {
   'Delete (still in the cockpit)': 'Supprimer (encore dans le cockpit)',
   App: 'Appli',
   'Its name in the cockpit.': 'Son nom dans le cockpit.',
+  Pages: 'Pages',
 };
