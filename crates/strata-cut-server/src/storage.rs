@@ -16,22 +16,9 @@ const RESULT: &str = "storage.result";
 const HELPER: &str = "/usr/local/lib/strata-cut/prepare-folder";
 
 /// File systems that hold data (not /proc, tmpfs, squashfs, overlay…).
-const DATA_FS: &[&str] = &[
-    "ext4", "ext3", "ext2", "xfs", "btrfs", "zfs", "f2fs", "jfs", "nfs", "nfs4", "cifs", "smb3",
-    "fuseblk", "exfat", "ntfs3", "vfat",
-];
+const DATA_FS: &[&str] = &["ext4", "ext3", "ext2", "xfs", "btrfs", "zfs", "f2fs", "jfs", "nfs", "nfs4", "cifs", "smb3", "fuseblk", "exfat", "ntfs3", "vfat"];
 /// Mount points that are never a place for recordings.
-const SKIP: &[&str] = &[
-    "/boot",
-    "/snap",
-    "/proc",
-    "/sys",
-    "/dev",
-    "/run",
-    "/var/lib/docker",
-    "/var/snap",
-    "/tmp",
-];
+const SKIP: &[&str] = &["/boot", "/snap", "/proc", "/sys", "/dev", "/run", "/var/lib/docker", "/var/snap", "/tmp"];
 
 /// The root helper that prepares folders is installed.
 pub fn managed() -> bool {
@@ -49,10 +36,7 @@ fn unescape(s: &str) -> String {
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
     while i < b.len() {
-        if b[i] == b'\\'
-            && i + 3 < b.len()
-            && b[i + 1..i + 4].iter().all(|c| (b'0'..=b'7').contains(c))
-        {
+        if b[i] == b'\\' && i + 3 < b.len() && b[i + 1..i + 4].iter().all(|c| (b'0'..=b'7').contains(c)) {
             out.push((b[i + 1] - b'0') * 64 + (b[i + 2] - b'0') * 8 + (b[i + 3] - b'0'));
             i += 4;
         } else {
@@ -65,21 +49,13 @@ fn unescape(s: &str) -> String {
 
 /// The mounted data disks: `[{mount, device, fs, total, free}]`, one per device.
 pub fn disks() -> Vec<Value> {
-    let Ok(text) = std::fs::read_to_string("/proc/self/mounts") else {
-        return Vec::new();
-    };
+    let Ok(text) = std::fs::read_to_string("/proc/self/mounts") else { return Vec::new() };
     let mut seen: Vec<(String, String)> = Vec::new(); // (device, mount)
     for line in text.lines() {
         let f: Vec<&str> = line.split_whitespace().collect();
-        let (Some(dev), Some(mount), Some(fs)) = (f.first(), f.get(1), f.get(2)) else {
-            continue;
-        };
+        let (Some(dev), Some(mount), Some(fs)) = (f.first(), f.get(1), f.get(2)) else { continue };
         let mount = unescape(mount);
-        if !DATA_FS.contains(fs)
-            || SKIP
-                .iter()
-                .any(|s| mount == *s || mount.starts_with(&format!("{s}/")))
-        {
+        if !DATA_FS.contains(fs) || SKIP.iter().any(|s| mount == *s || mount.starts_with(&format!("{s}/"))) {
             continue;
         }
         match seen.iter_mut().find(|(d, _)| d == dev) {
@@ -92,18 +68,9 @@ pub fn disks() -> Vec<Value> {
     let mut out: Vec<Value> = seen
         .into_iter()
         .filter_map(|(dev, mount)| {
-            let fs = text
-                .lines()
-                .find(|l| {
-                    l.split_whitespace().nth(1).map(unescape).as_deref() == Some(mount.as_str())
-                })
-                .and_then(|l| l.split_whitespace().nth(2))
-                .unwrap_or("")
-                .to_string();
+            let fs = text.lines().find(|l| l.split_whitespace().nth(1).map(unescape).as_deref() == Some(mount.as_str())).and_then(|l| l.split_whitespace().nth(2)).unwrap_or("").to_string();
             let (total, free) = crate::recorder::disk_space(Path::new(&mount))?;
-            (total >= 1 << 30).then(
-                || json!({"mount": mount, "device": dev, "fs": fs, "total": total, "free": free}),
-            )
+            (total >= 1 << 30).then(|| json!({"mount": mount, "device": dev, "fs": fs, "total": total, "free": free}))
         })
         .collect();
     out.sort_by(|a, b| a["mount"].as_str().cmp(&b["mount"].as_str()));
@@ -115,9 +82,7 @@ pub fn mount_of(dir: &Path) -> String {
     let mut p = dir.to_path_buf();
     while !p.exists() && p.pop() {}
     let p = p.canonicalize().unwrap_or(p);
-    let Ok(text) = std::fs::read_to_string("/proc/self/mounts") else {
-        return "/".into();
-    };
+    let Ok(text) = std::fs::read_to_string("/proc/self/mounts") else { return "/".into() };
     text.lines()
         .filter_map(|l| l.split_whitespace().nth(1).map(unescape))
         .filter(|m| p.starts_with(m))
@@ -126,35 +91,19 @@ pub fn mount_of(dir: &Path) -> String {
 }
 
 fn num(v: &Value) -> u64 {
-    v.as_u64()
-        .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
-        .unwrap_or(0)
+    v.as_u64().or_else(|| v.as_str().and_then(|s| s.parse().ok())).unwrap_or(0)
 }
 
 /// What is under a mount point: the physical disk, its size, and the part
 /// not usable yet (free space of an LVM volume group, or unpartitioned).
 pub fn physical(mount: &str) -> Value {
-    let Ok(out) = std::process::Command::new("lsblk")
-        .args(["-b", "-J", "-o", "NAME,TYPE,SIZE,FSTYPE,MOUNTPOINTS"])
-        .output()
-    else {
-        return Value::Null;
-    };
-    let Ok(v) = serde_json::from_slice::<Value>(&out.stdout) else {
-        return Value::Null;
-    };
+    let Ok(out) = std::process::Command::new("lsblk").args(["-b", "-J", "-o", "NAME,TYPE,SIZE,FSTYPE,MOUNTPOINTS"]).output() else { return Value::Null };
+    let Ok(v) = serde_json::from_slice::<Value>(&out.stdout) else { return Value::Null };
     fn find<'a>(nodes: &'a [Value], mount: &str, chain: &mut Vec<&'a Value>) -> bool {
         for n in nodes {
             chain.push(n);
-            let here = n["mountpoints"]
-                .as_array()
-                .is_some_and(|m| m.iter().any(|x| x.as_str() == Some(mount)))
-                || n["mountpoint"].as_str() == Some(mount);
-            if here
-                || n["children"]
-                    .as_array()
-                    .is_some_and(|c| find(c, mount, chain))
-            {
+            let here = n["mountpoints"].as_array().is_some_and(|m| m.iter().any(|x| x.as_str() == Some(mount))) || n["mountpoint"].as_str() == Some(mount);
+            if here || n["children"].as_array().is_some_and(|c| find(c, mount, chain)) {
                 return true;
             }
             chain.pop();
@@ -162,42 +111,17 @@ pub fn physical(mount: &str) -> Value {
         false
     }
     let mut chain = Vec::new();
-    if !find(
-        v["blockdevices"]
-            .as_array()
-            .map(|a| a.as_slice())
-            .unwrap_or(&[]),
-        mount,
-        &mut chain,
-    ) {
+    if !find(v["blockdevices"].as_array().map(|a| a.as_slice()).unwrap_or(&[]), mount, &mut chain) {
         return Value::Null;
     }
     let disk = chain[0];
     let node = chain[chain.len() - 1];
     let size = num(&disk["size"]);
-    let kids = |n: &Value, t: &str| {
-        n["children"]
-            .as_array()
-            .map(|c| {
-                c.iter()
-                    .filter(|x| x["type"] == t)
-                    .map(|x| num(&x["size"]))
-                    .sum::<u64>()
-            })
-            .unwrap_or(0)
-    };
+    let kids = |n: &Value, t: &str| n["children"].as_array().map(|c| c.iter().filter(|x| x["type"] == t).map(|x| num(&x["size"])).sum::<u64>()).unwrap_or(0);
     let lvm = node["type"] == "lvm" && chain.len() >= 2;
-    let lvm_free = if lvm {
-        num(&chain[chain.len() - 2]["size"]).saturating_sub(kids(chain[chain.len() - 2], "lvm"))
-    } else {
-        0
-    };
+    let lvm_free = if lvm { num(&chain[chain.len() - 2]["size"]).saturating_sub(kids(chain[chain.len() - 2], "lvm")) } else { 0 };
     let parts = kids(disk, "part");
-    let unpartitioned = if parts > 0 {
-        size.saturating_sub(parts)
-    } else {
-        0
-    };
+    let unpartitioned = if parts > 0 { size.saturating_sub(parts) } else { 0 };
     json!({
         "disk": disk["name"], "size": size, "lvmFree": lvm_free, "unpartitioned": unpartitioned,
         // What extending gives: the group's free space, and the end of the disk outside any partition (growpart).
@@ -209,13 +133,9 @@ pub fn physical(mount: &str) -> Value {
 /// The disk holding `dir`, for System › Storage: total, used by other files,
 /// the system's reserve, and what Strata LiveCut may use (loops + clips).
 pub fn usage(dir: &Path, loops_here: u64, clips_here: u64) -> Value {
-    let Some((total, free)) = crate::recorder::disk_space(dir) else {
-        return Value::Null;
-    };
+    let Some((total, free)) = crate::recorder::disk_space(dir) else { return Value::Null };
     let mount = mount_of(dir);
-    let others = total
-        .saturating_sub(free)
-        .saturating_sub(loops_here + clips_here);
+    let others = total.saturating_sub(free).saturating_sub(loops_here + clips_here);
     let reserve = crate::recorder::system_reserve(dir, total);
     json!({
         "mount": mount, "total": total, "free": free, "others": others, "reserve": reserve,
@@ -226,15 +146,9 @@ pub fn usage(dir: &Path, loops_here: u64, clips_here: u64) -> Value {
 
 /// The space given to the loops and to the clips must really be there:
 /// within what their disks leave available, and not below what the loops already reserve.
-pub fn check_allocation(
-    s: &crate::state::Shared,
-    cfg: &crate::config::ServerConfig,
-) -> Result<(), String> {
+pub fn check_allocation(s: &crate::state::Shared, cfg: &crate::config::ServerConfig) -> Result<(), String> {
     let gb = 1e9;
-    let (loops_max, clips_max) = (
-        (cfg.loops_max_gb * gb) as u64,
-        (cfg.clips_max_gb * gb) as u64,
-    );
+    let (loops_max, clips_max) = ((cfg.loops_max_gb * gb) as u64, (cfg.clips_max_gb * gb) as u64);
     if loops_max == 0 && clips_max == 0 {
         return Ok(());
     }
@@ -243,9 +157,7 @@ pub fn check_allocation(
     let same = crate::recorder::same_disk(&rec_dir, &clips_dir);
     let loops_here = s.recorders.loops_bytes_under(&rec_dir);
     let clips_here = crate::recorder::dir_size(&clips_dir);
-    let avail = |dir: &Path, loops: u64, clips: u64| {
-        usage(dir, loops, clips)["available"].as_u64().unwrap_or(0)
-    };
+    let avail = |dir: &Path, loops: u64, clips: u64| usage(dir, loops, clips)["available"].as_u64().unwrap_or(0);
     // 1 % of slack for what moved since the page was read.
     let fits = |want: u64, have: u64| want as f64 <= have as f64 * 1.01;
     if same {
@@ -284,52 +196,30 @@ async fn extend(
 ) -> crate::api::ApiResult<axum::Json<Value>> {
     crate::api::require(me.is_admin())?;
     if !managed() || !extends() {
-        return Err(crate::api::bad(
-            "the install script must be run again (it installs the helper)",
-        ));
+        return Err(crate::api::bad("the install script must be run again (it installs the helper)"));
     }
     let mount = b.mount.clone();
-    let p = tokio::task::spawn_blocking(move || physical(&mount))
-        .await
-        .map_err(crate::api::internal)?;
-    let (Some(lv), Some(free)) = (p["lv"].as_str(), p["growable"].as_u64()) else {
-        return Err(crate::api::bad("this disk is not an lvm volume"));
-    };
+    let p = tokio::task::spawn_blocking(move || physical(&mount)).await.map_err(crate::api::internal)?;
+    let (Some(lv), Some(free)) = (p["lv"].as_str(), p["growable"].as_u64()) else { return Err(crate::api::bad("this disk is not an lvm volume")) };
     if free < 1 << 30 {
         return Err(crate::api::bad("no free space left in the volume group"));
     }
-    let before = crate::recorder::disk_space(Path::new(&b.mount))
-        .map(|(t, _)| t)
-        .unwrap_or(0);
+    let before = crate::recorder::disk_space(Path::new(&b.mount)).map(|(t, _)| t).unwrap_or(0);
     let result = s.data_dir.join(RESULT);
     let _ = std::fs::remove_file(&result);
     let text = format!("extend {lv}\n");
-    crate::paths::write_atomic(&s.data_dir.join(REQUEST), text.as_bytes(), false)
-        .map_err(crate::api::internal)?;
+    crate::paths::write_atomic(&s.data_dir.join(REQUEST), text.as_bytes(), false).map_err(crate::api::internal)?;
     // The helper writes "ok" or "error: <why>" when done (growing a partition and a file system takes a while).
     for _ in 0..450 {
         tokio::time::sleep(Duration::from_millis(400)).await;
-        let Ok(r) = std::fs::read_to_string(&result) else {
-            continue;
-        };
+        let Ok(r) = std::fs::read_to_string(&result) else { continue };
         let r = r.trim();
         if let Some(why) = r.strip_prefix("error:") {
             tracing::warn!("{}: extending {lv} failed: {}", b.mount, why.trim());
-            return Err(crate::api::bad(format!(
-                "the volume could not be extended: {}",
-                why.trim()
-            )));
+            return Err(crate::api::bad(format!("the volume could not be extended: {}", why.trim())));
         }
-        let now = crate::recorder::disk_space(Path::new(&b.mount))
-            .map(|(t, _)| t)
-            .unwrap_or(0);
-        tracing::warn!(
-            "{} extended by {}: {} GB → {} GB",
-            b.mount,
-            me.username,
-            before / 1_000_000_000,
-            now / 1_000_000_000
-        );
+        let now = crate::recorder::disk_space(Path::new(&b.mount)).map(|(t, _)| t).unwrap_or(0);
+        tracing::warn!("{} extended by {}: {} GB → {} GB", b.mount, me.username, before / 1_000_000_000, now / 1_000_000_000);
         return Ok(axum::Json(json!({"total": now})));
     }
     Err(crate::api::bad("the volume could not be extended"))
@@ -349,10 +239,7 @@ fn writable(dir: &Path) -> bool {
 /// Makes sure the service can write in `dir`: creates it, else asks the root helper and waits for it.
 pub async fn ensure_writable(data_dir: &Path, dir: &Path) -> Result<(), String> {
     let d = dir.to_path_buf();
-    if tokio::task::spawn_blocking(move || writable(&d))
-        .await
-        .unwrap_or(false)
-    {
+    if tokio::task::spawn_blocking(move || writable(&d)).await.unwrap_or(false) {
         return Ok(());
     }
     if !managed() {
@@ -365,10 +252,7 @@ pub async fn ensure_writable(data_dir: &Path, dir: &Path) -> Result<(), String> 
     for _ in 0..20 {
         tokio::time::sleep(Duration::from_millis(400)).await;
         let d: PathBuf = dir.to_path_buf();
-        if tokio::task::spawn_blocking(move || writable(&d))
-            .await
-            .unwrap_or(false)
-        {
+        if tokio::task::spawn_blocking(move || writable(&d)).await.unwrap_or(false) {
             tracing::info!("{} prepared for the service", dir.display());
             return Ok(());
         }

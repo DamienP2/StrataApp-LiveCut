@@ -103,14 +103,7 @@ impl Default for Target {
 
 impl Target {
     fn normalize(&mut self) {
-        for v in [
-            &mut self.name,
-            &mut self.host,
-            &mut self.share,
-            &mut self.path,
-            &mut self.user,
-            &mut self.folder,
-        ] {
+        for v in [&mut self.name, &mut self.host, &mut self.share, &mut self.path, &mut self.user, &mut self.folder] {
             *v = v.trim().to_string();
         }
         self.share = self.share.trim_matches(['/', '\\']).to_string();
@@ -126,11 +119,7 @@ impl Target {
             _ => true,
         };
         if !tls_ok {
-            self.tls = if self.kind == "ftp" {
-                "explicit".into()
-            } else {
-                "tls".into()
-            };
+            self.tls = if self.kind == "ftp" { "explicit".into() } else { "tls".into() };
         }
     }
 
@@ -150,29 +139,14 @@ impl Target {
                 return Err("the server's folder is a full path (/mnt/…)".into());
             }
         } else {
-            if self.host.is_empty()
-                || self.host.starts_with('-')
-                || self
-                    .host
-                    .chars()
-                    .any(|c| c.is_whitespace() || "/\\@?#".contains(c))
-            {
+            if self.host.is_empty() || self.host.starts_with('-') || self.host.chars().any(|c| c.is_whitespace() || "/\\@?#".contains(c)) {
                 return Err("the server's name or address is not valid".into());
             }
             if self.kind == "smb" && self.share.is_empty() {
                 return Err("give the share".into());
             }
         }
-        if [
-            &self.name,
-            &self.user,
-            &self.path,
-            &self.share,
-            &self.folder,
-        ]
-        .iter()
-        .any(|v| v.chars().any(char::is_control))
-        {
+        if [&self.name, &self.user, &self.path, &self.share, &self.folder].iter().any(|v| v.chars().any(char::is_control)) {
             return Err("no control characters".into());
         }
         Ok(())
@@ -191,39 +165,19 @@ impl Target {
     }
 
     fn port(&self) -> u16 {
-        if self.port > 0 {
-            self.port
-        } else {
-            self.default_port()
-        }
+        if self.port > 0 { self.port } else { self.default_port() }
     }
 
     /// Where it is, as said to people (no password).
     pub fn address(&self) -> String {
-        let port = if self.port > 0 && self.port != self.default_port() {
-            format!(":{}", self.port)
-        } else {
-            String::new()
-        };
+        let port = if self.port > 0 && self.port != self.default_port() { format!(":{}", self.port) } else { String::new() };
         let path = self.path.trim_matches('/');
-        let path = if path.is_empty() {
-            String::new()
-        } else {
-            format!("/{path}")
-        };
+        let path = if path.is_empty() { String::new() } else { format!("/{path}") };
         match self.kind.as_str() {
             "dir" => self.path.clone(),
             "smb" => format!("smb://{}{port}/{}{path}", self.host, self.share),
-            "ftp" => format!(
-                "{}://{}{port}{path}",
-                if self.tls == "none" { "ftp" } else { "ftps" },
-                self.host
-            ),
-            "webdav" => format!(
-                "{}://{}{port}{path}",
-                if self.tls == "none" { "http" } else { "https" },
-                self.host
-            ),
+            "ftp" => format!("{}://{}{port}{path}", if self.tls == "none" { "ftp" } else { "ftps" }, self.host),
+            "webdav" => format!("{}://{}{port}{path}", if self.tls == "none" { "http" } else { "https" }, self.host),
             k => format!("{k}://{}{port}{path}", self.host),
         }
     }
@@ -233,12 +187,7 @@ impl Target {
         let path = self.path.trim_matches(['/', '\\']);
         match self.kind.as_str() {
             "dir" => self.path.trim_end_matches(['/', '\\']).to_string(),
-            "smb" => [self.share.trim_matches(['/', '\\']), path]
-                .iter()
-                .filter(|p| !p.is_empty())
-                .copied()
-                .collect::<Vec<_>>()
-                .join("/"),
+            "smb" => [self.share.trim_matches(['/', '\\']), path].iter().filter(|p| !p.is_empty()).copied().collect::<Vec<_>>().join("/"),
             _ => format!("/{path}"),
         }
     }
@@ -257,24 +206,12 @@ impl Target {
     /// May this account send there (when it wants)? It must be allowed to send at all, and one
     /// of its groups must give it this server.
     fn usable_by(&self, me: &User) -> bool {
-        me.is_admin()
-            || (me.can("cut.send") || me.can("clips.own.upload") || me.can("clips.all.upload"))
-                && crate::groups::may_send_to(me, &self.id)
+        me.is_admin() || (me.can("cut.send") || me.can("clips.own.upload") || me.can("clips.all.upload")) && crate::groups::may_send_to(me, &self.id)
     }
 
     /// The same server and account (a saved password may go there).
     fn same_place(&self, o: &Target) -> bool {
-        (
-            self.kind.as_str(),
-            self.host.to_lowercase(),
-            self.port(),
-            self.user.as_str(),
-        ) == (
-            o.kind.as_str(),
-            o.host.to_lowercase(),
-            o.port(),
-            o.user.as_str(),
-        )
+        (self.kind.as_str(), self.host.to_lowercase(), self.port(), self.user.as_str()) == (o.kind.as_str(), o.host.to_lowercase(), o.port(), o.user.as_str())
     }
 }
 
@@ -368,17 +305,11 @@ impl Sends {
     }
 
     fn target(&self, id: &str) -> Option<Target> {
-        self.targets
-            .lock()
-            .unwrap()
-            .iter()
-            .find(|t| t.id == id)
-            .cloned()
+        self.targets.lock().unwrap().iter().find(|t| t.id == id).cloned()
     }
 
     fn save_targets(&self, all: &[Target]) -> Result<(), String> {
-        crate::paths::write_json(&targets_path(&self.data_dir), all, true)
-            .map_err(|e| e.to_string())
+        crate::paths::write_json(&targets_path(&self.data_dir), all, true).map_err(|e| e.to_string())
     }
 
     fn save_list(&self) {
@@ -393,8 +324,7 @@ impl Sends {
         let mut told = self.told.lock().unwrap();
         if now || told.is_none_or(|t| t.elapsed() >= Duration::from_secs(1)) {
             *told = Some(Instant::now());
-            self.events
-                .send(Audience::All, json!({"type": "changed", "what": "sends"}));
+            self.events.send(Audience::All, json!({"type": "changed", "what": "sends"}));
         }
     }
 
@@ -409,29 +339,12 @@ impl Sends {
         let tz = self.timezone.lock().unwrap().clone();
         let remote = remote_path(target, clip, &tz);
         let mut list = self.list.lock().unwrap();
-        if let Some(s) = list.iter().find(|s| {
-            s.clip == clip.id
-                && s.target == target.id
-                && matches!(s.state, SendState::Queued | SendState::Running)
-        }) {
+        if let Some(s) = list.iter().find(|s| s.clip == clip.id && s.target == target.id && matches!(s.state, SendState::Queued | SendState::Running)) {
             return s.clone();
         }
         // The older record of that clip there: replaced.
         list.retain(|s| !(s.clip == clip.id && s.target == target.id));
-        let s = Send {
-            id: crate::api::new_id(),
-            clip: clip.id.clone(),
-            clip_name: clip.name.clone(),
-            target: target.id.clone(),
-            state: SendState::Queued,
-            progress: Some(0.0),
-            speed: 0,
-            message: String::new(),
-            remote,
-            by: by.to_string(),
-            at: now_ms(),
-            ended: None,
-        };
+        let s = Send { id: crate::api::new_id(), clip: clip.id.clone(), clip_name: clip.name.clone(), target: target.id.clone(), state: SendState::Queued, progress: Some(0.0), speed: 0, message: String::new(), remote, by: by.to_string(), at: now_ms(), ended: None };
         list.push(s.clone());
         if list.len() > KEPT {
             let over = list.len() - KEPT;
@@ -459,29 +372,14 @@ impl Sends {
             let auto = t.auto && (t.sources.is_empty() || t.sources.contains(&clip.recorder));
             let asked = chosen.contains(&t.id) && maker.is_some_and(|m| t.usable_by(m));
             if auto || asked {
-                self.queue(
-                    clip,
-                    t,
-                    if asked {
-                        maker.map(|m| m.id.as_str()).unwrap_or("")
-                    } else {
-                        ""
-                    },
-                );
+                self.queue(clip, t, if asked { maker.map(|m| m.id.as_str()).unwrap_or("") } else { "" });
             }
         }
     }
 
     /// A clip deleted: its records go.
     pub fn clip_gone(&self, id: &str) {
-        let stopping: Vec<String> = self
-            .list
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|s| s.clip == id)
-            .map(|s| s.id.clone())
-            .collect();
+        let stopping: Vec<String> = self.list.lock().unwrap().iter().filter(|s| s.clip == id).map(|s| s.id.clone()).collect();
         for s in &stopping {
             if let Some(tx) = self.stops.lock().unwrap().get(s) {
                 let _ = tx.send(true);
@@ -498,25 +396,17 @@ impl Sends {
 async fn dispatch(s: Arc<Sends>) {
     loop {
         let next = {
-            let going = s
-                .list
-                .lock()
-                .unwrap()
-                .iter()
-                .filter(|x| x.state == SendState::Running)
-                .count();
+            let going = s.list.lock().unwrap().iter().filter(|x| x.state == SendState::Running).count();
             if going >= AT_ONCE {
                 None
             } else {
                 let mut list = s.list.lock().unwrap();
-                list.iter_mut()
-                    .find(|x| x.state == SendState::Queued)
-                    .map(|x| {
-                        x.state = SendState::Running;
-                        x.progress = Some(0.0);
-                        x.message.clear();
-                        x.clone()
-                    })
+                list.iter_mut().find(|x| x.state == SendState::Queued).map(|x| {
+                    x.state = SendState::Running;
+                    x.progress = Some(0.0);
+                    x.message.clear();
+                    x.clone()
+                })
             }
         };
         let Some(job) = next else {
@@ -536,24 +426,11 @@ async fn dispatch(s: Arc<Sends>) {
                 Err(e) => e.clone(),
             };
             match &result {
-                Ok(_) => tracing::info!(
-                    "clip {} sent to {}: {}",
-                    job.clip_name,
-                    s2.target(&job.target).map(|t| t.name).unwrap_or_default(),
-                    job.remote
-                ),
-                Err(e) => tracing::warn!(
-                    "clip {} not sent to {}: {e}",
-                    job.clip_name,
-                    s2.target(&job.target).map(|t| t.name).unwrap_or_default()
-                ),
+                Ok(_) => tracing::info!("clip {} sent to {}: {}", job.clip_name, s2.target(&job.target).map(|t| t.name).unwrap_or_default(), job.remote),
+                Err(e) => tracing::warn!("clip {} not sent to {}: {e}", job.clip_name, s2.target(&job.target).map(|t| t.name).unwrap_or_default()),
             }
             s2.set(&job.id, |x| {
-                x.state = if ok {
-                    SendState::Done
-                } else {
-                    SendState::Error
-                };
+                x.state = if ok { SendState::Done } else { SendState::Error };
                 x.progress = Some(if ok { 1.0 } else { x.progress.unwrap_or(0.0) });
                 x.speed = 0;
                 x.message = said.clone();
@@ -570,34 +447,19 @@ async fn dispatch(s: Arc<Sends>) {
 async fn run(s: &Arc<Sends>, job: &Send, stop: watch::Receiver<bool>) -> Result<String, String> {
     let target = s.target(&job.target).ok_or("this place no longer exists")?;
     let clip = s.clips.get(&job.clip).ok_or("this clip no longer exists")?;
-    let size = tokio::fs::metadata(&clip.file)
-        .await
-        .map_err(|_| "the clip's file is gone".to_string())?
-        .len();
-    let (dir, name) = job
-        .remote
-        .rsplit_once('/')
-        .map(|(d, n)| (d.to_string(), n.to_string()))
-        .unwrap_or((String::new(), job.remote.clone()));
+    let size = tokio::fs::metadata(&clip.file).await.map_err(|_| "the clip's file is gone".to_string())?.len();
+    let (dir, name) = job.remote.rsplit_once('/').map(|(d, n)| (d.to_string(), n.to_string())).unwrap_or((String::new(), job.remote.clone()));
     let id = job.id.clone();
     let s2 = s.clone();
     let progress = move |done: u64, speed: u64| {
-        let p = if size > 0 {
-            (done as f64 / size as f64).min(0.99)
-        } else {
-            0.0
-        };
+        let p = if size > 0 { (done as f64 / size as f64).min(0.99) } else { 0.0 };
         s2.set(&id, |x| {
             x.progress = Some(p);
             x.speed = speed;
         });
         s2.changed(false);
     };
-    let t = Transfer {
-        target: &target,
-        temp: s.data_dir.join("sends"),
-        stop,
-    };
+    let t = Transfer { target: &target, temp: s.data_dir.join("sends"), stop };
     let name = match t.exists(&dir, &name).await? {
         false => name,
         true => match target.exists.as_str() {
@@ -611,11 +473,7 @@ async fn run(s: &Arc<Sends>, job: &Send, stop: watch::Receiver<bool>) -> Result<
     }
     t.put(&clip.file, &dir, &name, size, &progress).await?;
     if name != job.remote.rsplit('/').next().unwrap_or("") {
-        let full = if dir.is_empty() {
-            name.clone()
-        } else {
-            format!("{dir}/{name}")
-        };
+        let full = if dir.is_empty() { name.clone() } else { format!("{dir}/{name}") };
         s.set(&job.id, |x| x.remote = full);
     }
     Ok(String::new())
@@ -623,37 +481,17 @@ async fn run(s: &Arc<Sends>, job: &Send, stop: watch::Receiver<bool>) -> Result<
 
 /// The folder and name of a clip there: the place's sub-folder, the clip's file name.
 fn remote_path(t: &Target, clip: &Clip, tz: &str) -> String {
-    let ext = clip
-        .file
-        .extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or_else(|| clip.kind.ext());
+    let ext = clip.file.extension().and_then(|e| e.to_str()).unwrap_or_else(|| clip.kind.ext());
     let name = crate::clips::file_name(&clip.name, ext);
     let zone = jiff::tz::TimeZone::get(tz).unwrap_or_else(|_| jiff::tz::TimeZone::system());
-    let date = jiff::Timestamp::from_millisecond(clip.created_at)
-        .map(|t| t.to_zoned(zone).strftime("%Y-%m-%d").to_string())
-        .unwrap_or_default();
+    let date = jiff::Timestamp::from_millisecond(clip.created_at).map(|t| t.to_zoned(zone).strftime("%Y-%m-%d").to_string()).unwrap_or_default();
     let kind = match clip.kind {
         crate::clips::Kind::Video => "Vidéo",
         crate::clips::Kind::Audio => "Son",
         crate::clips::Kind::Image => "Image",
     };
-    let sub = expand(
-        &t.folder,
-        &[
-            ("{source}", &clip.recorder_name),
-            ("{date}", &date),
-            ("{kind}", kind),
-            ("{user}", &clip.created_by),
-        ],
-    );
-    let mut parts: Vec<String> = t
-        .path
-        .split(['/', '\\'])
-        .chain(sub.iter().map(String::as_str))
-        .filter(|p| !p.is_empty() && *p != ".")
-        .map(String::from)
-        .collect();
+    let sub = expand(&t.folder, &[("{source}", &clip.recorder_name), ("{date}", &date), ("{kind}", kind), ("{user}", &clip.created_by)]);
+    let mut parts: Vec<String> = t.path.split(['/', '\\']).chain(sub.iter().map(String::as_str)).filter(|p| !p.is_empty() && *p != ".").map(String::from).collect();
     if t.kind == "dir" {
         // The server's folder itself is not part of what is made there.
         parts = sub;
@@ -678,16 +516,7 @@ fn expand(pattern: &str, values: &[(&str, &str)]) -> Vec<String> {
 }
 
 fn safe(s: &str) -> String {
-    let t: String = s
-        .chars()
-        .map(|c| {
-            if c.is_control() || "/\\:*?\"<>|".contains(c) {
-                '-'
-            } else {
-                c
-            }
-        })
-        .collect();
+    let t: String = s.chars().map(|c| if c.is_control() || "/\\:*?\"<>|".contains(c) { '-' } else { c }).collect();
     t.trim().trim_matches('.').trim().to_string()
 }
 
@@ -710,24 +539,16 @@ fn explain(kind: &str, code: Option<i32>, said: &str) -> String {
         (_, Some(67)) => Some("the server refuses the user or the password"),
         (_, Some(9)) => Some("access to the folder refused"),
         (_, Some(25)) => Some("the server refuses the file (rights, or no space)"),
-        ("sftp", Some(60)) => {
-            Some("the server's key changed: is it the right server? (Tester learns it again)")
-        }
+        ("sftp", Some(60)) => Some("the server's key changed: is it the right server? (Tester learns it again)"),
         (_, Some(35)) | (_, Some(60)) => Some("the server's certificate is not valid"),
         (_, Some(51)) | (_, Some(83)) => Some("the server's key changed: is it the right server?"),
-        (_, Some(60..=99)) if low.contains("known") => {
-            Some("the server's key changed: is it the right server?")
-        }
+        (_, Some(60..=99)) if low.contains("known") => Some("the server's key changed: is it the right server?"),
         _ => None,
     };
     if let Some(r) = by_code {
         return r.into();
     }
-    if low.contains("logon_failure")
-        || low.contains("access denied")
-        || low.contains("login denied")
-        || low.contains("401")
-    {
+    if low.contains("logon_failure") || low.contains("access denied") || low.contains("login denied") || low.contains("401") {
         return "the server refuses the user or the password".into();
     }
     if low.contains("bad_network_name") {
@@ -739,25 +560,11 @@ fn explain(kind: &str, code: Option<i32>, said: &str) -> String {
     if low.contains("disk_full") || low.contains("507") || low.contains("no space") {
         return "the server has no space left".into();
     }
-    if low.contains("connection refused")
-        || low.contains("connection_refused")
-        || low.contains("host_unreachable")
-        || low.contains("timed out")
-        || low.contains("io_timeout")
-    {
+    if low.contains("connection refused") || low.contains("connection_refused") || low.contains("host_unreachable") || low.contains("timed out") || low.contains("io_timeout") {
         return "no answer from the server (address, port or firewall)".into();
     }
-    let line = said
-        .lines()
-        .rev()
-        .find(|l| !l.trim().is_empty())
-        .unwrap_or("")
-        .trim();
-    if line.is_empty() {
-        "the send failed".into()
-    } else {
-        line.chars().take(160).collect()
-    }
+    let line = said.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").trim();
+    if line.is_empty() { "the send failed".into() } else { line.chars().take(160).collect() }
 }
 
 impl Transfer<'_> {
@@ -770,18 +577,8 @@ impl Transfer<'_> {
             ("webdav", _) => "https",
             (k, _) => k,
         };
-        let host = if t.host.contains(':') {
-            format!("[{}]", t.host)
-        } else {
-            t.host.clone()
-        };
-        let enc = |p: &str| {
-            p.split('/')
-                .filter(|x| !x.is_empty())
-                .map(urlencode)
-                .collect::<Vec<_>>()
-                .join("/")
-        };
+        let host = if t.host.contains(':') { format!("[{}]", t.host) } else { t.host.clone() };
+        let enc = |p: &str| p.split('/').filter(|x| !x.is_empty()).map(urlencode).collect::<Vec<_>>().join("/");
         let mut path = enc(dir);
         if t.kind == "sftp" && !t.path.starts_with('/') {
             // A folder without « / »: in the user's home.
@@ -797,30 +594,19 @@ impl Transfer<'_> {
 
     /// A file for the service alone, removed when dropped (a password, given to a tool).
     async fn secret_file(&self, text: &str) -> Result<TempFile, String> {
-        tokio::fs::create_dir_all(&self.temp)
-            .await
-            .map_err(|e| e.to_string())?;
+        tokio::fs::create_dir_all(&self.temp).await.map_err(|e| e.to_string())?;
         let path = self.temp.join(format!(".{}", crate::api::new_id()));
         crate::paths::write_atomic(&path, text.as_bytes(), true).map_err(|e| e.to_string())?;
         Ok(TempFile(path))
     }
 
     /// curl, its user and password in a file (never on its command line): (exit code, what it said).
-    async fn curl(
-        &self,
-        args: &[String],
-        on_progress: Option<&(dyn Fn(u64, u64) + Sync)>,
-        size: u64,
-    ) -> Result<(Option<i32>, String), String> {
+    async fn curl(&self, args: &[String], on_progress: Option<&(dyn Fn(u64, u64) + Sync)>, size: u64) -> Result<(Option<i32>, String), String> {
         let t = self.target;
         let quote = |v: &str| v.replace('\\', "\\\\").replace('"', "\\\"");
         let mut conf = format!("user = \"{}:{}\"\n", quote(&t.user), quote(&t.password));
         if t.user.is_empty() {
-            conf = if t.kind == "ftp" {
-                "user = \"anonymous:\"\n".into()
-            } else {
-                String::new()
-            };
+            conf = if t.kind == "ftp" { "user = \"anonymous:\"\n".into() } else { String::new() };
         }
         let file = self.secret_file(&conf).await?;
         let home = self.temp.join("home");
@@ -832,15 +618,7 @@ impl Transfer<'_> {
         cmd.env("HOME", &home)
             .arg("--config")
             .arg(&file.0)
-            .args([
-                "--connect-timeout",
-                "15",
-                "--speed-limit",
-                "1",
-                "--speed-time",
-                "60",
-                "--fail",
-            ])
+            .args(["--connect-timeout", "15", "--speed-limit", "1", "--speed-time", "60", "--fail"])
             .args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -896,89 +674,41 @@ impl Transfer<'_> {
     async fn know_host(&self, again: bool) -> Result<(), String> {
         let t = self.target;
         let file = self.temp.join("home").join(".ssh").join("known_hosts");
-        let key = if t.port() == 22 {
-            t.host.to_lowercase()
-        } else {
-            format!("[{}]:{}", t.host.to_lowercase(), t.port())
-        };
+        let key = if t.port() == 22 { t.host.to_lowercase() } else { format!("[{}]:{}", t.host.to_lowercase(), t.port()) };
         let known = tokio::fs::read_to_string(&file).await.unwrap_or_default();
-        let mine = |l: &str| {
-            l.split_whitespace()
-                .next()
-                .is_some_and(|h| h.eq_ignore_ascii_case(&key))
-        };
+        let mine = |l: &str| l.split_whitespace().next().is_some_and(|h| h.eq_ignore_ascii_case(&key));
         if !again && known.lines().any(mine) {
             return Ok(());
         }
-        let out = Command::new("ssh-keyscan")
-            .args(["-T", "10", "-p", &t.port().to_string(), "--", &t.host])
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .kill_on_drop(true)
-            .output()
-            .await
-            .map_err(|e| format!("cannot start ssh-keyscan: {e}"))?;
-        let found: Vec<String> = String::from_utf8_lossy(&out.stdout)
-            .lines()
-            .filter(|l| !l.starts_with('#') && !l.trim().is_empty())
-            .map(String::from)
-            .collect();
+        let out = Command::new("ssh-keyscan").args(["-T", "10", "-p", &t.port().to_string(), "--", &t.host]).stdin(Stdio::null()).stderr(Stdio::null()).kill_on_drop(true).output().await.map_err(|e| format!("cannot start ssh-keyscan: {e}"))?;
+        let found: Vec<String> = String::from_utf8_lossy(&out.stdout).lines().filter(|l| !l.starts_with('#') && !l.trim().is_empty()).map(String::from).collect();
         if found.is_empty() {
             return Err("no answer from the server (address, port or firewall)".into());
         }
-        let mut lines: Vec<String> = known
-            .lines()
-            .filter(|l| !mine(l))
-            .map(String::from)
-            .collect();
+        let mut lines: Vec<String> = known.lines().filter(|l| !mine(l)).map(String::from).collect();
         lines.extend(found);
-        crate::paths::write_atomic(&file, (lines.join("\n") + "\n").as_bytes(), true)
-            .map_err(|e| e.to_string())
+        crate::paths::write_atomic(&file, (lines.join("\n") + "\n").as_bytes(), true).map_err(|e| e.to_string())
     }
 
     /// smbclient on the share, its user and password in a file: (ok, what it said).
     async fn smb(&self, dir: &str, command: &str) -> Result<(bool, String), String> {
         let t = self.target;
-        let auth = self
-            .secret_file(&format!(
-                "username = {}\npassword = {}\n",
-                t.user, t.password
-            ))
-            .await?;
+        let auth = self.secret_file(&format!("username = {}\npassword = {}\n", t.user, t.password)).await?;
         let mut cmd = Command::new("smbclient");
-        cmd.arg(format!("//{}/{}", t.host, t.share))
-            .arg("-A")
-            .arg(&auth.0)
-            .args(["-p", &t.port().to_string(), "-m", "SMB3", "-t", "30"]);
+        cmd.arg(format!("//{}/{}", t.host, t.share)).arg("-A").arg(&auth.0).args(["-p", &t.port().to_string(), "-m", "SMB3", "-t", "30"]);
         if !dir.is_empty() {
             cmd.arg("-D").arg(dir.replace('/', "\\"));
         }
-        cmd.arg("-c")
-            .arg(command)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
+        cmd.arg("-c").arg(command).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
         crate::recorder::background(&mut cmd);
-        let child = cmd.spawn().map_err(|e| {
-            if e.kind() == std::io::ErrorKind::NotFound {
-                "smbclient is not installed on the server".to_string()
-            } else {
-                format!("cannot start smbclient: {e}")
-            }
-        })?;
+        let child = cmd.spawn().map_err(|e| if e.kind() == std::io::ErrorKind::NotFound { "smbclient is not installed on the server".to_string() } else { format!("cannot start smbclient: {e}") })?;
         let mut stop = self.stop.clone();
         let out = tokio::select! {
             o = child.wait_with_output() => o.map_err(|e| e.to_string())?,
             _ = stop.changed() => return Err("cancelled".into()),
         };
-        let text = format!(
-            "{}{}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        );
-        let failed =
-            text.contains("NT_STATUS_") && !text.contains("NT_STATUS_OBJECT_NAME_COLLISION");
+        let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        let failed = text.contains("NT_STATUS_") && !text.contains("NT_STATUS_OBJECT_NAME_COLLISION");
         Ok((out.status.success() && !failed, text))
     }
 
@@ -1003,10 +733,7 @@ impl Transfer<'_> {
             }
             "smb" => {
                 let (ok, said) = self.smb(dir, "ls").await?;
-                if said.contains("NT_STATUS_OBJECT_NAME_NOT_FOUND")
-                    || said.contains("NT_STATUS_OBJECT_PATH_NOT_FOUND")
-                    || said.contains("NT_STATUS_NOT_A_DIRECTORY")
-                {
+                if said.contains("NT_STATUS_OBJECT_NAME_NOT_FOUND") || said.contains("NT_STATUS_OBJECT_PATH_NOT_FOUND") || said.contains("NT_STATUS_NOT_A_DIRECTORY") {
                     return Ok(None);
                 }
                 if !ok {
@@ -1019,27 +746,14 @@ impl Transfer<'_> {
                         if !l.chars().any(|c| c.is_ascii_digit()) {
                             return None;
                         }
-                        let parts: Vec<&str> = l
-                            .split("  ")
-                            .map(str::trim)
-                            .filter(|x| !x.is_empty())
-                            .collect();
+                        let parts: Vec<&str> = l.split("  ").map(str::trim).filter(|x| !x.is_empty()).collect();
                         (parts.len() >= 3 && parts[1].contains('D')).then(|| parts[0].to_string())
                     })
                     .collect()
             }
             "webdav" => {
                 let url = self.url(dir, "");
-                let (code, said) = self
-                    .curl_out(&[
-                        "-sS".into(),
-                        "-X".into(),
-                        "PROPFIND".into(),
-                        "-H".into(),
-                        "Depth: 1".into(),
-                        url.clone(),
-                    ])
-                    .await?;
+                let (code, said) = self.curl_out(&["-sS".into(), "-X".into(), "PROPFIND".into(), "-H".into(), "Depth: 1".into(), url.clone()]).await?;
                 if code == Some(22) && said.contains("404") {
                     return Ok(None);
                 }
@@ -1047,24 +761,15 @@ impl Transfer<'_> {
                     return Err(explain("webdav", code, &said));
                 }
                 // Each answer: its address, and whether it is a collection (a folder).
-                let own = url
-                    .split_once("://")
-                    .and_then(|(_, r)| r.split_once('/'))
-                    .map(|(_, p)| format!("/{p}"))
-                    .unwrap_or_default();
+                let own = url.split_once("://").and_then(|(_, r)| r.split_once('/')).map(|(_, p)| format!("/{p}")).unwrap_or_default();
                 said.split("response>")
                     .filter(|r| r.contains("collection"))
                     .filter_map(|r| {
                         let a = r.find("href>")? + 5;
                         let b = r[a..].find('<')? + a;
                         let href = r[a..b].trim().trim_end_matches('/');
-                        let path = href
-                            .split_once("://")
-                            .and_then(|(_, r)| r.split_once('/'))
-                            .map(|(_, p)| format!("/{p}"))
-                            .unwrap_or_else(|| href.to_string());
-                        (path.trim_end_matches('/') != own.trim_end_matches('/'))
-                            .then(|| decode(path.rsplit('/').next().unwrap_or("")))
+                        let path = href.split_once("://").and_then(|(_, r)| r.split_once('/')).map(|(_, p)| format!("/{p}")).unwrap_or_else(|| href.to_string());
+                        (path.trim_end_matches('/') != own.trim_end_matches('/')).then(|| decode(path.rsplit('/').next().unwrap_or("")))
                     })
                     .filter(|n| !n.is_empty())
                     .collect()
@@ -1080,11 +785,7 @@ impl Transfer<'_> {
                 }
                 said.lines()
                     .filter(|l| l.starts_with('d'))
-                    .filter_map(|l| {
-                        l.split_whitespace()
-                            .nth(8)
-                            .map(|_| l.split_whitespace().skip(8).collect::<Vec<_>>().join(" "))
-                    })
+                    .filter_map(|l| l.split_whitespace().nth(8).map(|_| l.split_whitespace().skip(8).collect::<Vec<_>>().join(" ")))
                     .collect()
             }
         };
@@ -1098,15 +799,7 @@ impl Transfer<'_> {
     async fn curl_out(&self, args: &[String]) -> Result<(Option<i32>, String), String> {
         let t = self.target;
         let quote = |v: &str| v.replace('\\', "\\\\").replace('"', "\\\"");
-        let conf = if t.user.is_empty() {
-            if t.kind == "ftp" {
-                "user = \"anonymous:\"\n".to_string()
-            } else {
-                String::new()
-            }
-        } else {
-            format!("user = \"{}:{}\"\n", quote(&t.user), quote(&t.password))
-        };
+        let conf = if t.user.is_empty() { if t.kind == "ftp" { "user = \"anonymous:\"\n".to_string() } else { String::new() } } else { format!("user = \"{}:{}\"\n", quote(&t.user), quote(&t.password)) };
         let file = self.secret_file(&conf).await?;
         let home = self.temp.join("home");
         let _ = tokio::fs::create_dir_all(home.join(".ssh")).await;
@@ -1114,23 +807,14 @@ impl Transfer<'_> {
             self.know_host(false).await?;
         }
         let mut cmd = Command::new("curl");
-        cmd.env("HOME", &home)
-            .arg("--config")
-            .arg(&file.0)
-            .args(["--connect-timeout", "10", "--max-time", "20", "--fail"])
-            .args(args)
-            .stdin(Stdio::null())
-            .kill_on_drop(true);
+        cmd.env("HOME", &home).arg("--config").arg(&file.0).args(["--connect-timeout", "10", "--max-time", "20", "--fail"]).args(args).stdin(Stdio::null()).kill_on_drop(true);
         if t.kind == "ftp" && t.tls == "explicit" {
             cmd.arg("--ssl-reqd");
         }
         if t.kind == "ftp" && t.tls != "none" {
             cmd.arg("--insecure");
         }
-        let out = cmd
-            .output()
-            .await
-            .map_err(|e| format!("cannot start curl: {e}"))?;
+        let out = cmd.output().await.map_err(|e| format!("cannot start curl: {e}"))?;
         let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
         text.push_str(&String::from_utf8_lossy(&out.stderr));
         Ok((out.status.code(), text))
@@ -1140,19 +824,10 @@ impl Transfer<'_> {
     async fn exists(&self, dir: &str, name: &str) -> Result<bool, String> {
         let t = self.target;
         match t.kind.as_str() {
-            "dir" => Ok(
-                tokio::fs::try_exists(Path::new(&t.path).join(dir).join(name))
-                    .await
-                    .unwrap_or(false),
-            ),
+            "dir" => Ok(tokio::fs::try_exists(Path::new(&t.path).join(dir).join(name)).await.unwrap_or(false)),
             "smb" => {
-                let (_, said) = self
-                    .smb("", &format!("allinfo \"{}\"", smb_path(dir, name)))
-                    .await?;
-                if said.contains("NT_STATUS_OBJECT_NAME_NOT_FOUND")
-                    || said.contains("NT_STATUS_OBJECT_PATH_NOT_FOUND")
-                    || said.contains("NT_STATUS_NO_SUCH_FILE")
-                {
+                let (_, said) = self.smb("", &format!("allinfo \"{}\"", smb_path(dir, name))).await?;
+                if said.contains("NT_STATUS_OBJECT_NAME_NOT_FOUND") || said.contains("NT_STATUS_OBJECT_PATH_NOT_FOUND") || said.contains("NT_STATUS_NO_SUCH_FILE") {
                     Ok(false)
                 } else if said.contains("NT_STATUS_") {
                     Err(explain("smb", None, &said))
@@ -1161,13 +836,7 @@ impl Transfer<'_> {
                 }
             }
             kind => {
-                let (code, said) = self
-                    .curl(
-                        &["--head".into(), "-sS".into(), self.url(dir, name)],
-                        None,
-                        0,
-                    )
-                    .await?;
+                let (code, said) = self.curl(&["--head".into(), "-sS".into(), self.url(dir, name)], None, 0).await?;
                 match code {
                     Some(0) => Ok(true),
                     // Not found (FTP 78, SFTP 78, HTTP 404: --fail 22).
@@ -1182,10 +851,7 @@ impl Transfer<'_> {
 
     /// A name not taken there: « name (2).ext », « name (3).ext »…
     async fn free_name(&self, dir: &str, name: &str) -> Result<String, String> {
-        let (stem, ext) = name
-            .rsplit_once('.')
-            .map(|(s, e)| (s.to_string(), format!(".{e}")))
-            .unwrap_or((name.to_string(), String::new()));
+        let (stem, ext) = name.rsplit_once('.').map(|(s, e)| (s.to_string(), format!(".{e}"))).unwrap_or((name.to_string(), String::new()));
         for n in 2..100 {
             let candidate = format!("{stem} ({n}){ext}");
             if !self.exists(dir, &candidate).await? {
@@ -1196,68 +862,33 @@ impl Transfer<'_> {
     }
 
     /// Sends the file (the folders made on the way).
-    async fn put(
-        &self,
-        file: &Path,
-        dir: &str,
-        name: &str,
-        size: u64,
-        progress: &(dyn Fn(u64, u64) + Sync),
-    ) -> Result<(), String> {
+    async fn put(&self, file: &Path, dir: &str, name: &str, size: u64, progress: &(dyn Fn(u64, u64) + Sync)) -> Result<(), String> {
         let t = self.target;
         match t.kind.as_str() {
-            "dir" => {
-                copy(
-                    file,
-                    &Path::new(&t.path).join(dir),
-                    name,
-                    size,
-                    progress,
-                    self.stop.clone(),
-                )
-                .await
-            }
+            "dir" => copy(file, &Path::new(&t.path).join(dir), name, size, progress, self.stop.clone()).await,
             "smb" => {
                 let mut made = String::new();
                 for part in dir.split('/').filter(|p| !p.is_empty()) {
-                    made = if made.is_empty() {
-                        part.to_string()
-                    } else {
-                        format!("{made}\\{part}")
-                    };
+                    made = if made.is_empty() { part.to_string() } else { format!("{made}\\{part}") };
                     let (ok, said) = self.smb("", &format!("mkdir \"{made}\"")).await?;
                     if !ok && !said.contains("COLLISION") {
                         return Err(explain("smb", None, &said));
                     }
                 }
                 let local = file.to_string_lossy().replace('"', "");
-                let (ok, said) = self
-                    .smb(dir, &format!("put \"{local}\" \"{name}\""))
-                    .await?;
-                if ok {
-                    Ok(())
-                } else {
-                    Err(explain("smb", None, &said))
-                }
+                let (ok, said) = self.smb(dir, &format!("put \"{local}\" \"{name}\"")).await?;
+                if ok { Ok(()) } else { Err(explain("smb", None, &said)) }
             }
             kind => {
                 if kind == "webdav" {
                     self.mkcol(dir).await?;
                 }
-                let mut args = vec![
-                    "-T".to_string(),
-                    file.to_string_lossy().into_owned(),
-                    self.url(dir, name),
-                ];
+                let mut args = vec!["-T".to_string(), file.to_string_lossy().into_owned(), self.url(dir, name)];
                 if kind != "webdav" {
                     args.insert(0, "--ftp-create-dirs".into());
                 }
                 let (code, said) = self.curl(&args, Some(progress), size).await?;
-                if code == Some(0) {
-                    Ok(())
-                } else {
-                    Err(explain(kind, code, &said))
-                }
+                if code == Some(0) { Ok(()) } else { Err(explain(kind, code, &said)) }
             }
         }
     }
@@ -1266,18 +897,10 @@ impl Transfer<'_> {
     async fn mkcol(&self, dir: &str) -> Result<(), String> {
         let mut made = String::new();
         for part in dir.split('/').filter(|p| !p.is_empty()) {
-            made = if made.is_empty() {
-                part.to_string()
-            } else {
-                format!("{made}/{part}")
-            };
+            made = if made.is_empty() { part.to_string() } else { format!("{made}/{part}") };
             let url = self.url(&made, "");
-            let (code, said) = self
-                .curl(&["-sS".into(), "-X".into(), "MKCOL".into(), url], None, 0)
-                .await?;
-            if code != Some(0)
-                && !(code == Some(22) && (said.contains("405") || said.contains("301")))
-            {
+            let (code, said) = self.curl(&["-sS".into(), "-X".into(), "MKCOL".into(), url], None, 0).await?;
+            if code != Some(0) && !(code == Some(22) && (said.contains("405") || said.contains("301"))) {
                 return Err(explain("webdav", code, &said));
             }
         }
@@ -1290,12 +913,8 @@ impl Transfer<'_> {
         let started = Instant::now();
         let name = format!(".strata-test-{}.txt", crate::api::new_id());
         let local = self.temp.join(&name);
-        tokio::fs::create_dir_all(&self.temp)
-            .await
-            .map_err(|e| e.to_string())?;
-        tokio::fs::write(&local, b"Strata LiveCut: test\n")
-            .await
-            .map_err(|e| e.to_string())?;
+        tokio::fs::create_dir_all(&self.temp).await.map_err(|e| e.to_string())?;
+        tokio::fs::write(&local, b"Strata LiveCut: test\n").await.map_err(|e| e.to_string())?;
         let _gone = TempFile(local.clone());
         let none = |_: u64, _: u64| {};
         let base = t.path.trim_matches('/');
@@ -1308,21 +927,11 @@ impl Transfer<'_> {
                 if !dir.is_dir() {
                     return Err("this folder does not exist on the server".into());
                 }
-                tokio::fs::write(dir.join(&name), b"test")
-                    .await
-                    .map_err(|e| format!("cannot write there: {e}"))?;
+                tokio::fs::write(dir.join(&name), b"test").await.map_err(|e| format!("cannot write there: {e}"))?;
                 let _ = tokio::fs::remove_file(dir.join(&name)).await;
             }
             "smb" => {
-                let (ok, said) = self
-                    .smb(
-                        base,
-                        &format!(
-                            "put \"{}\" \"{name}\"; del \"{name}\"",
-                            local.to_string_lossy()
-                        ),
-                    )
-                    .await?;
+                let (ok, said) = self.smb(base, &format!("put \"{}\" \"{name}\"; del \"{name}\"", local.to_string_lossy())).await?;
                 if !ok {
                     return Err(explain("smb", None, &said));
                 }
@@ -1330,40 +939,11 @@ impl Transfer<'_> {
             kind => {
                 self.put(&local, base, &name, 21, &none).await?;
                 let args: Vec<String> = match kind {
-                    "webdav" => vec![
-                        "-sS".into(),
-                        "-X".into(),
-                        "DELETE".into(),
-                        self.url(base, &name),
-                    ],
+                    "webdav" => vec!["-sS".into(), "-X".into(), "DELETE".into(), self.url(base, &name)],
                     // (Sent before curl goes into the folder: from the login's folder.)
-                    "ftp" => vec![
-                        "-sS".into(),
-                        "-Q".into(),
-                        format!(
-                            "DELE {}{name}",
-                            if base.is_empty() {
-                                String::new()
-                            } else {
-                                format!("{base}/")
-                            }
-                        ),
-                        self.url(base, ""),
-                    ],
+                    "ftp" => vec!["-sS".into(), "-Q".into(), format!("DELE {}{name}", if base.is_empty() { String::new() } else { format!("{base}/") }), self.url(base, "")],
                     // SFTP: from the root, or from the user's home.
-                    _ => vec![
-                        "-sS".into(),
-                        "-Q".into(),
-                        format!(
-                            "rm \"{}{name}\"",
-                            if base.is_empty() {
-                                String::new()
-                            } else {
-                                format!("{}{base}/", if t.path.starts_with('/') { "/" } else { "" })
-                            }
-                        ),
-                        self.url(base, ""),
-                    ],
+                    _ => vec!["-sS".into(), "-Q".into(), format!("rm \"{}{name}\"", if base.is_empty() { String::new() } else { format!("{}{base}/", if t.path.starts_with('/') { "/" } else { "" }) }), self.url(base, "")],
                 };
                 let _ = self.curl(&args, None, 0).await?;
             }
@@ -1392,19 +972,13 @@ fn decode(s: &str) -> String {
 }
 
 fn smb_path(dir: &str, name: &str) -> String {
-    if dir.is_empty() {
-        name.to_string()
-    } else {
-        format!("{}\\{name}", dir.replace('/', "\\"))
-    }
+    if dir.is_empty() { name.to_string() } else { format!("{}\\{name}", dir.replace('/', "\\")) }
 }
 
 /// curl's progress meter: (bytes sent, bytes a second), from its last line.
 fn meter(said: &[u8], size: u64) -> Option<(u64, u64)> {
     let text = String::from_utf8_lossy(said);
-    let line = text
-        .rsplit(['\r', '\n'])
-        .find(|l| l.trim().chars().next().is_some_and(|c| c.is_ascii_digit()))?;
+    let line = text.rsplit(['\r', '\n']).find(|l| l.trim().chars().next().is_some_and(|c| c.is_ascii_digit()))?;
     let cols: Vec<&str> = line.split_whitespace().collect();
     // % Total % Received % Xferd Average-Dload Speed-Upload Time… Current
     let pct: f64 = cols.first()?.parse().ok()?;
@@ -1424,24 +998,11 @@ fn bytes_of(s: &str) -> u64 {
 }
 
 /// A copy into a folder of the server: as « .name.part », then named (never half a file there).
-async fn copy(
-    file: &Path,
-    dir: &Path,
-    name: &str,
-    size: u64,
-    progress: &(dyn Fn(u64, u64) + Sync),
-    mut stop: watch::Receiver<bool>,
-) -> Result<(), String> {
-    tokio::fs::create_dir_all(dir)
-        .await
-        .map_err(|e| format!("cannot make the folder there: {e}"))?;
+async fn copy(file: &Path, dir: &Path, name: &str, size: u64, progress: &(dyn Fn(u64, u64) + Sync), mut stop: watch::Receiver<bool>) -> Result<(), String> {
+    tokio::fs::create_dir_all(dir).await.map_err(|e| format!("cannot make the folder there: {e}"))?;
     let part = dir.join(format!(".{name}.part"));
-    let mut from = tokio::fs::File::open(file)
-        .await
-        .map_err(|e| e.to_string())?;
-    let mut to = tokio::fs::File::create(&part)
-        .await
-        .map_err(|e| format!("cannot write there: {e}"))?;
+    let mut from = tokio::fs::File::open(file).await.map_err(|e| e.to_string())?;
+    let mut to = tokio::fs::File::create(&part).await.map_err(|e| format!("cannot write there: {e}"))?;
     let mut buf = vec![0u8; 1 << 20];
     let (mut done, started, mut told) = (0u64, Instant::now(), Instant::now());
     loop {
@@ -1457,11 +1018,7 @@ async fn copy(
         if let Err(e) = to.write_all(&buf[..n]).await {
             drop(to);
             let _ = tokio::fs::remove_file(&part).await;
-            return Err(if e.raw_os_error() == Some(28) {
-                "the server has no space left".into()
-            } else {
-                format!("cannot write there: {e}")
-            });
+            return Err(if e.raw_os_error() == Some(28) { "the server has no space left".into() } else { format!("cannot write there: {e}") });
         }
         done += n as u64;
         if told.elapsed() > Duration::from_millis(500) {
@@ -1473,9 +1030,7 @@ async fn copy(
     to.flush().await.map_err(|e| e.to_string())?;
     to.sync_all().await.map_err(|e| e.to_string())?;
     drop(to);
-    tokio::fs::rename(&part, dir.join(name))
-        .await
-        .map_err(|e| e.to_string())
+    tokio::fs::rename(&part, dir.join(name)).await.map_err(|e| e.to_string())
 }
 
 /// A file removed when it goes.
@@ -1494,10 +1049,7 @@ pub fn routes() -> Router<Shared> {
         .route("/api/send-targets", get(list_targets).post(create_target))
         .route("/api/send-targets/test", post(test_target))
         .route("/api/send-targets/browse", post(browse))
-        .route(
-            "/api/send-targets/{id}",
-            put(update_target).delete(delete_target),
-        )
+        .route("/api/send-targets/{id}", put(update_target).delete(delete_target))
         .route("/api/sends", get(list_sends).post(send))
         .route("/api/sends/{id}/retry", post(retry))
         .route("/api/sends/{id}", axum::routing::delete(dismiss))
@@ -1512,10 +1064,7 @@ async fn list_targets(State(s): State<Shared>, CurrentUser(me): CurrentUser) -> 
     for x in s.sends.list.lock().unwrap().iter() {
         if let Some(at) = x.ended {
             if last.get(&x.target).is_none_or(|l| l.0 < at) {
-                last.insert(
-                    x.target.clone(),
-                    (at, x.state == SendState::Done, x.message.clone()),
-                );
+                last.insert(x.target.clone(), (at, x.state == SendState::Done, x.message.clone()));
             }
         }
     }
@@ -1547,20 +1096,14 @@ fn keep_password(t: &mut Target, old: Option<&Target>) -> Result<(), String> {
     if t.password == MASKED {
         match old {
             Some(o) if o.same_place(t) => t.password = o.password.clone(),
-            Some(o) if !o.password.is_empty() => {
-                return Err("give the password again for this server".into())
-            }
+            Some(o) if !o.password.is_empty() => return Err("give the password again for this server".into()),
             _ => t.password.clear(),
         }
     }
     Ok(())
 }
 
-async fn create_target(
-    State(s): State<Shared>,
-    CurrentUser(me): CurrentUser,
-    Json(mut t): Json<Target>,
-) -> ApiResult<Json<Value>> {
+async fn create_target(State(s): State<Shared>, CurrentUser(me): CurrentUser, Json(mut t): Json<Target>) -> ApiResult<Json<Value>> {
     require(me.is_admin())?;
     t.normalize();
     keep_password(&mut t, None).map_err(bad)?;
@@ -1570,28 +1113,15 @@ async fn create_target(
     all.push(t.clone());
     s.sends.save_targets(&all).map_err(bad)?;
     *s.sends.targets.lock().unwrap() = all;
-    tracing::info!(
-        "{} adds the clips' place {} ({})",
-        me.username,
-        t.name,
-        t.address()
-    );
+    tracing::info!("{} adds the clips' place {} ({})", me.username, t.name, t.address());
     s.sends.changed(true);
     Ok(Json(t.public()))
 }
 
-async fn update_target(
-    State(s): State<Shared>,
-    CurrentUser(me): CurrentUser,
-    UrlPath(id): UrlPath<String>,
-    Json(mut t): Json<Target>,
-) -> ApiResult<Json<Value>> {
+async fn update_target(State(s): State<Shared>, CurrentUser(me): CurrentUser, UrlPath(id): UrlPath<String>, Json(mut t): Json<Target>) -> ApiResult<Json<Value>> {
     require(me.is_admin())?;
     let mut all = s.sends.targets.lock().unwrap().clone();
-    let i = all
-        .iter()
-        .position(|x| x.id == id)
-        .ok_or_else(|| not_found("place"))?;
+    let i = all.iter().position(|x| x.id == id).ok_or_else(|| not_found("place"))?;
     t.normalize();
     keep_password(&mut t, Some(&all[i])).map_err(bad)?;
     t.validate().map_err(bad)?;
@@ -1603,11 +1133,7 @@ async fn update_target(
     Ok(Json(t.public()))
 }
 
-async fn delete_target(
-    State(s): State<Shared>,
-    CurrentUser(me): CurrentUser,
-    UrlPath(id): UrlPath<String>,
-) -> ApiResult<StatusCode> {
+async fn delete_target(State(s): State<Shared>, CurrentUser(me): CurrentUser, UrlPath(id): UrlPath<String>) -> ApiResult<StatusCode> {
     require(me.is_admin())?;
     let mut all = s.sends.targets.lock().unwrap().clone();
     let before = all.len();
@@ -1619,13 +1145,7 @@ async fn delete_target(
     *s.sends.targets.lock().unwrap() = all;
     // Its sends waiting or going: stopped; its records: gone.
     for (sid, tx) in s.sends.stops.lock().unwrap().iter() {
-        if s.sends
-            .list
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|x| x.id == *sid && x.target == id)
-        {
+        if s.sends.list.lock().unwrap().iter().any(|x| x.id == *sid && x.target == id) {
             let _ = tx.send(true);
         }
     }
@@ -1636,29 +1156,17 @@ async fn delete_target(
 }
 
 /// Tests a place as in the form (its saved password when masked, for the same server).
-async fn test_target(
-    State(s): State<Shared>,
-    CurrentUser(me): CurrentUser,
-    Json(mut t): Json<Target>,
-) -> ApiResult<Json<Value>> {
+async fn test_target(State(s): State<Shared>, CurrentUser(me): CurrentUser, Json(mut t): Json<Target>) -> ApiResult<Json<Value>> {
     require(me.is_admin())?;
     static TESTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
-    let _one = TESTS
-        .try_acquire()
-        .map_err(|_| bad("other tests are under way: again in a moment"))?;
+    let _one = TESTS.try_acquire().map_err(|_| bad("other tests are under way: again in a moment"))?;
     t.normalize();
     let old = s.sends.target(&t.id);
     keep_password(&mut t, old.as_ref()).map_err(bad)?;
     t.validate().map_err(bad)?;
     let (_tx, rx) = watch::channel(false);
-    let tr = Transfer {
-        target: &t,
-        temp: s.data_dir.join("sends"),
-        stop: rx,
-    };
-    let r = tokio::time::timeout(Duration::from_secs(60), tr.test())
-        .await
-        .map_err(|_| bad("no answer from the server (address, port or firewall)"))?;
+    let tr = Transfer { target: &t, temp: s.data_dir.join("sends"), stop: rx };
+    let r = tokio::time::timeout(Duration::from_secs(60), tr.test()).await.map_err(|_| bad("no answer from the server (address, port or firewall)"))?;
     let ms = r.map_err(bad)?;
     Ok(Json(json!({ "ok": true, "ms": ms })))
 }
@@ -1673,11 +1181,7 @@ struct Browse {
 
 /// A folder there, as in the form: whether it is there (else it is made at the first send), and
 /// the folders in it (to choose one).
-async fn browse(
-    State(s): State<Shared>,
-    CurrentUser(me): CurrentUser,
-    Json(b): Json<Browse>,
-) -> ApiResult<Json<Value>> {
+async fn browse(State(s): State<Shared>, CurrentUser(me): CurrentUser, Json(b): Json<Browse>) -> ApiResult<Json<Value>> {
     require(me.is_admin())?;
     let mut t = b.target;
     t.normalize();
@@ -1690,26 +1194,12 @@ async fn browse(
     t.path = path.clone();
     t.validate().map_err(bad)?;
     let (_tx, rx) = watch::channel(false);
-    let tr = Transfer {
-        target: &t,
-        temp: s.data_dir.join("sends"),
-        stop: rx,
-    };
-    let dir = if t.kind == "dir" {
-        path.clone()
-    } else {
-        path.trim_matches('/').to_string()
-    };
-    let r = tokio::time::timeout(Duration::from_secs(30), tr.list(&dir))
-        .await
-        .map_err(|_| bad("no answer from the server (address, port or firewall)"))?;
+    let tr = Transfer { target: &t, temp: s.data_dir.join("sends"), stop: rx };
+    let dir = if t.kind == "dir" { path.clone() } else { path.trim_matches('/').to_string() };
+    let r = tokio::time::timeout(Duration::from_secs(30), tr.list(&dir)).await.map_err(|_| bad("no answer from the server (address, port or firewall)"))?;
     match r.map_err(bad)? {
-        Some(folders) => Ok(Json(
-            json!({ "exists": true, "path": path, "folders": folders }),
-        )),
-        None => Ok(Json(
-            json!({ "exists": false, "path": path, "folders": [] }),
-        )),
+        Some(folders) => Ok(Json(json!({ "exists": true, "path": path, "folders": folders }))),
+        None => Ok(Json(json!({ "exists": false, "path": path, "folders": [] }))),
     }
 }
 
@@ -1720,14 +1210,7 @@ async fn list_sends(State(s): State<Shared>, CurrentUser(me): CurrentUser) -> Js
     }
     let groups = crate::groups::of(&me);
     let seen: std::collections::HashSet<String> = s.clips.visible_ids(&me, &groups);
-    let names: HashMap<String, String> = s
-        .sends
-        .targets
-        .lock()
-        .unwrap()
-        .iter()
-        .map(|t| (t.id.clone(), t.name.clone()))
-        .collect();
+    let names: HashMap<String, String> = s.sends.targets.lock().unwrap().iter().map(|t| (t.id.clone(), t.name.clone())).collect();
     let mine_clips: std::collections::HashSet<String> = s.clips.owned_ids(&me);
     let list = s.sends.list.lock().unwrap().clone();
     Json(Value::Array(
@@ -1737,8 +1220,7 @@ async fn list_sends(State(s): State<Shared>, CurrentUser(me): CurrentUser) -> Js
                 let mut v = serde_json::to_value(x).unwrap_or_default();
                 v["targetName"] = json!(names.get(&x.target).cloned().unwrap_or_default());
                 // Its own: asked by this account, or sent by itself for its clip.
-                v["mine"] =
-                    json!(x.by == me.id || (x.by.is_empty() && mine_clips.contains(&x.clip)));
+                v["mine"] = json!(x.by == me.id || (x.by.is_empty() && mine_clips.contains(&x.clip)));
                 v
             })
             .collect(),
@@ -1751,11 +1233,7 @@ struct SendBody {
     target: String,
 }
 
-async fn send(
-    State(s): State<Shared>,
-    CurrentUser(me): CurrentUser,
-    Json(b): Json<SendBody>,
-) -> ApiResult<Json<Value>> {
+async fn send(State(s): State<Shared>, CurrentUser(me): CurrentUser, Json(b): Json<SendBody>) -> ApiResult<Json<Value>> {
     require(me.can("clips.access"))?;
     let groups = crate::groups::of(&me);
     let target = s
@@ -1763,33 +1241,18 @@ async fn send(
         .target(&b.target)
         .ok_or_else(|| not_found("place"))?;
     if !target.usable_by(&me) {
-        return Err((
-            StatusCode::FORBIDDEN,
-            "you do not have the rights for this".into(),
-        ));
+        return Err((StatusCode::FORBIDDEN, "you do not have the rights for this".into()));
     }
     let mut out = Vec::new();
     for id in b.clips.iter().take(500) {
-        let clip = s
-            .clips
-            .get(id)
-            .filter(|c| c.visible(&me, &groups))
-            .ok_or_else(|| not_found("clip"))?;
+        let clip = s.clips.get(id).filter(|c| c.visible(&me, &groups)).ok_or_else(|| not_found("clip"))?;
         // Its own, or the others': each its right to upload.
         if !clip.may(&me, &groups, "upload") {
-            return Err((
-                StatusCode::FORBIDDEN,
-                "you do not have the rights for this".into(),
-            ));
+            return Err((StatusCode::FORBIDDEN, "you do not have the rights for this".into()));
         }
         out.push(s.sends.queue(&clip, &target, &me.id));
     }
-    tracing::info!(
-        "{} sends {} clip(s) to {}",
-        me.username,
-        out.len(),
-        target.name
-    );
+    tracing::info!("{} sends {} clip(s) to {}", me.username, out.len(), target.name);
     Ok(Json(json!(out)))
 }
 
@@ -1798,54 +1261,21 @@ fn may_act(s: &Shared, me: &User, x: &Send) -> bool {
     me.is_admin() || x.by == me.id || (x.by.is_empty() && s.clips.owned_ids(me).contains(&x.clip))
 }
 
-async fn retry(
-    State(s): State<Shared>,
-    CurrentUser(me): CurrentUser,
-    UrlPath(id): UrlPath<String>,
-) -> ApiResult<Json<Value>> {
-    let x = s
-        .sends
-        .list
-        .lock()
-        .unwrap()
-        .iter()
-        .find(|x| x.id == id)
-        .cloned()
-        .ok_or_else(|| not_found("send"))?;
+async fn retry(State(s): State<Shared>, CurrentUser(me): CurrentUser, UrlPath(id): UrlPath<String>) -> ApiResult<Json<Value>> {
+    let x = s.sends.list.lock().unwrap().iter().find(|x| x.id == id).cloned().ok_or_else(|| not_found("send"))?;
     if !may_act(&s, &me, &x) {
-        return Err((
-            StatusCode::FORBIDDEN,
-            "you do not have the rights for this".into(),
-        ));
+        return Err((StatusCode::FORBIDDEN, "you do not have the rights for this".into()));
     }
     let clip = s.clips.get(&x.clip).ok_or_else(|| not_found("clip"))?;
-    let target = s
-        .sends
-        .target(&x.target)
-        .ok_or_else(|| not_found("place"))?;
+    let target = s.sends.target(&x.target).ok_or_else(|| not_found("place"))?;
     Ok(Json(json!(s.sends.queue(&clip, &target, &x.by))))
 }
 
 /// Cancels a send waiting or going; a send done or failed: its record taken away.
-async fn dismiss(
-    State(s): State<Shared>,
-    CurrentUser(me): CurrentUser,
-    UrlPath(id): UrlPath<String>,
-) -> ApiResult<StatusCode> {
-    let x = s
-        .sends
-        .list
-        .lock()
-        .unwrap()
-        .iter()
-        .find(|x| x.id == id)
-        .cloned()
-        .ok_or_else(|| not_found("send"))?;
+async fn dismiss(State(s): State<Shared>, CurrentUser(me): CurrentUser, UrlPath(id): UrlPath<String>) -> ApiResult<StatusCode> {
+    let x = s.sends.list.lock().unwrap().iter().find(|x| x.id == id).cloned().ok_or_else(|| not_found("send"))?;
     if !may_act(&s, &me, &x) {
-        return Err((
-            StatusCode::FORBIDDEN,
-            "you do not have the rights for this".into(),
-        ));
+        return Err((StatusCode::FORBIDDEN, "you do not have the rights for this".into()));
     }
     if let Some(tx) = s.sends.stops.lock().unwrap().get(&id) {
         let _ = tx.send(true);
@@ -1862,14 +1292,7 @@ mod tests {
 
     #[test]
     fn folders() {
-        let v = expand(
-            "{source}/{date}/../{kind}",
-            &[
-                ("{source}", "Plateau 1 / Régie"),
-                ("{date}", "2026-11-25"),
-                ("{kind}", "Vidéo"),
-            ],
-        );
+        let v = expand("{source}/{date}/../{kind}", &[("{source}", "Plateau 1 / Régie"), ("{date}", "2026-11-25"), ("{kind}", "Vidéo")]);
         assert_eq!(v, vec!["Plateau 1 - Régie", "2026-11-25", "Vidéo"]);
         assert_eq!(expand("", &[]), Vec::<String>::new());
         assert_eq!(safe(" ..a:b "), "a-b");
@@ -1877,83 +1300,32 @@ mod tests {
 
     #[test]
     fn addresses() {
-        let t = Target {
-            kind: "smb".into(),
-            host: "nas".into(),
-            share: "Rushs".into(),
-            path: "/Strata/".into(),
-            ..Default::default()
-        };
+        let t = Target { kind: "smb".into(), host: "nas".into(), share: "Rushs".into(), path: "/Strata/".into(), ..Default::default() };
         assert_eq!(t.address(), "smb://nas/Rushs/Strata");
-        let f = Target {
-            kind: "ftp".into(),
-            host: "ftp.example".into(),
-            tls: "implicit".into(),
-            path: "depot".into(),
-            ..Default::default()
-        };
+        let f = Target { kind: "ftp".into(), host: "ftp.example".into(), tls: "implicit".into(), path: "depot".into(), ..Default::default() };
         assert_eq!(f.port(), 990);
-        let tr = Transfer {
-            target: &f,
-            temp: PathBuf::new(),
-            stop: watch::channel(false).1,
-        };
-        assert_eq!(
-            tr.url("depot/Plateau 1", "a b.mp4"),
-            "ftps://ftp.example:990/depot/Plateau%201/a%20b.mp4"
-        );
-        let s = Target {
-            kind: "sftp".into(),
-            host: "web".into(),
-            path: "videos".into(),
-            ..Default::default()
-        };
-        let tr = Transfer {
-            target: &s,
-            temp: PathBuf::new(),
-            stop: watch::channel(false).1,
-        };
+        let tr = Transfer { target: &f, temp: PathBuf::new(), stop: watch::channel(false).1 };
+        assert_eq!(tr.url("depot/Plateau 1", "a b.mp4"), "ftps://ftp.example:990/depot/Plateau%201/a%20b.mp4");
+        let s = Target { kind: "sftp".into(), host: "web".into(), path: "videos".into(), ..Default::default() };
+        let tr = Transfer { target: &s, temp: PathBuf::new(), stop: watch::channel(false).1 };
         assert_eq!(tr.url("videos", "x.mp4"), "sftp://web:22/~/videos/x.mp4");
     }
 
     #[test]
     fn checks() {
-        let mut t = Target {
-            name: "NAS".into(),
-            kind: "smb".into(),
-            host: "nas".into(),
-            share: "".into(),
-            ..Default::default()
-        };
+        let mut t = Target { name: "NAS".into(), kind: "smb".into(), host: "nas".into(), share: "".into(), ..Default::default() };
         assert!(t.validate().is_err(), "a share");
         t.share = "Rushs".into();
         assert!(t.validate().is_ok());
         t.folder = "{source}/../..".into();
         assert!(t.validate().is_err());
-        let d = Target {
-            name: "Dossier".into(),
-            kind: "dir".into(),
-            path: "mnt/nas".into(),
-            ..Default::default()
-        };
+        let d = Target { name: "Dossier".into(), kind: "dir".into(), path: "mnt/nas".into(), ..Default::default() };
         assert!(d.validate().is_err(), "a full path");
         // The saved password: for the same server only.
-        let old = Target {
-            password: "secret".into(),
-            user: "u".into(),
-            host: "nas".into(),
-            ..t.clone()
-        };
-        let mut same = Target {
-            password: MASKED.into(),
-            ..old.clone()
-        };
+        let old = Target { password: "secret".into(), user: "u".into(), host: "nas".into(), ..t.clone() };
+        let mut same = Target { password: MASKED.into(), ..old.clone() };
         assert!(keep_password(&mut same, Some(&old)).is_ok() && same.password == "secret");
-        let mut other = Target {
-            password: MASKED.into(),
-            host: "evil".into(),
-            ..old.clone()
-        };
+        let mut other = Target { password: MASKED.into(), host: "evil".into(), ..old.clone() };
         assert!(keep_password(&mut other, Some(&old)).is_err());
     }
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Writes the version of a release tag into Cargo.toml, Cargo.lock and web/package.json.
+# Writes the version of a release tag into Cargo.toml, Cargo.lock, strata-app.toml and web/package.json.
 #   scripts/set-version.sh v1.2      → 1.2.0
 #   scripts/set-version.sh           → uses $GITHUB_REF_NAME
 set -euo pipefail
@@ -28,6 +28,9 @@ awk -v v="$v" '
   ours && /^version = / { print "version = \"" v "\""; ours = 0; next }
   { ours = 0; print }
 ' Cargo.lock >Cargo.lock.tmp && mv Cargo.lock.tmp Cargo.lock
+
+# strata-app.toml: the app's sheet (what the Core reads)
+sed -i "s/^version = \".*\"/version = \"$v\"/" strata-app.toml
 
 # web/package.json (and the lock's own entries, so `npm ci` agrees)
 node -e '

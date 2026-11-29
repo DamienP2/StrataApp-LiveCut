@@ -240,7 +240,15 @@ impl<S: Send + Sync> FromRequestParts<S> for MaybeUser {
 }
 
 pub fn routes() -> Router<Shared> {
-    Router::new().route("/api/auth/state", get(state)).route("/api/people", get(people))
+    Router::new().route("/api/auth/state", get(state)).route("/api/people", get(people)).route("/strata/access", get(access))
+}
+
+/// The cockpit asks who sees LiveCut: an admin, or an account one of whose groups gives it a page
+/// (the cockpit only hides it: each request is checked here all the same).
+async fn access(MaybeUser(user): MaybeUser) -> Json<serde_json::Value> {
+    let pages = ["control.access", "cut.access", "stream.access", "clips.access"];
+    let ok = user.is_some_and(|u| u.is_admin() || pages.iter().any(|p| u.can(p)));
+    Json(json!({ "access": ok }))
 }
 
 /// The Core's accounts, for the admins (the members of the groups, Système › Groupes).

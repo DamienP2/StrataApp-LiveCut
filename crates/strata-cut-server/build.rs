@@ -16,11 +16,7 @@ fn main() {
     let mut list = String::from("&[\n");
     walk(dist, dist, &out, &mut list);
     list.push_str("]\n");
-    fs::write(
-        PathBuf::from(env::var("OUT_DIR").unwrap()).join("web_gz.rs"),
-        list,
-    )
-    .unwrap();
+    fs::write(PathBuf::from(env::var("OUT_DIR").unwrap()).join("web_gz.rs"), list).unwrap();
 }
 
 fn walk(root: &Path, dir: &Path, out: &Path, list: &mut String) {
@@ -33,11 +29,7 @@ fn walk(root: &Path, dir: &Path, out: &Path, list: &mut String) {
             continue;
         }
         let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("");
-        if ![
-            "js", "mjs", "css", "html", "svg", "json", "txt", "map", "ico", "xml",
-        ]
-        .contains(&ext)
-        {
+        if !["js", "mjs", "css", "html", "svg", "json", "txt", "map", "ico", "xml"].contains(&ext) {
             continue;
         }
         let data = fs::read(&p).unwrap();
@@ -50,17 +42,9 @@ fn walk(root: &Path, dir: &Path, out: &Path, list: &mut String) {
         if gz.len() * 10 > data.len() * 9 {
             continue;
         }
-        let rel = p
-            .strip_prefix(root)
-            .unwrap()
-            .to_string_lossy()
-            .replace('\\', "/");
+        let rel = p.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/");
         let target = out.join(rel.replace('/', "__"));
         fs::write(&target, gz).unwrap();
-        list.push_str(&format!(
-            "    ({:?}, include_bytes!({:?}) as &[u8]),\n",
-            rel,
-            target.display().to_string()
-        ));
+        list.push_str(&format!("    ({:?}, include_bytes!({:?}) as &[u8]),\n", rel, target.display().to_string()));
     }
 }

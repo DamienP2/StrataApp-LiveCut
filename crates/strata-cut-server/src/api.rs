@@ -17,14 +17,7 @@ pub fn not_found(what: &str) -> (StatusCode, String) {
     (StatusCode::NOT_FOUND, format!("no such {what}"))
 }
 pub fn require(cond: bool) -> ApiResult<()> {
-    if cond {
-        Ok(())
-    } else {
-        Err((
-            StatusCode::FORBIDDEN,
-            "you do not have the rights for this".into(),
-        ))
-    }
+    if cond { Ok(()) } else { Err((StatusCode::FORBIDDEN, "you do not have the rights for this".into())) }
 }
 
 /// Runs blocking work (Argon2, files, outgoing HTTP) off the async threads.

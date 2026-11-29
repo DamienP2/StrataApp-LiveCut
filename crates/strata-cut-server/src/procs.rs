@@ -27,32 +27,14 @@ static STATE: Mutex<Option<State>> = Mutex::new(None);
 /// A process started for someone (its children count for it too).
 pub fn tag(pid: Option<u32>, key: impl Into<String>, role: &'static str) {
     if let Some(pid) = pid {
-        PIDS.lock()
-            .unwrap()
-            .get_or_insert_with(HashMap::new)
-            .insert(
-                pid,
-                Owner {
-                    key: key.into(),
-                    role,
-                },
-            );
+        PIDS.lock().unwrap().get_or_insert_with(HashMap::new).insert(pid, Owner { key: key.into(), role });
     }
 }
 
 /// The calling thread works for someone (until it ends).
 pub fn tag_thread(key: impl Into<String>, role: &'static str) {
     let tid = unsafe { libc::syscall(libc::SYS_gettid) } as u32;
-    TIDS.lock()
-        .unwrap()
-        .get_or_insert_with(HashMap::new)
-        .insert(
-            tid,
-            Owner {
-                key: key.into(),
-                role,
-            },
-        );
+    TIDS.lock().unwrap().get_or_insert_with(HashMap::new).insert(tid, Owner { key: key.into(), role });
 }
 
 /// What one owner costs now.
@@ -108,18 +90,12 @@ fn stat(path: &str) -> Option<Stat> {
     let text = std::fs::read_to_string(path).ok()?;
     let rest = &text[text.rfind(')')? + 2..];
     let f: Vec<&str> = rest.split_whitespace().collect();
-    Some(Stat {
-        ppid: f.get(1)?.parse().ok()?,
-        ticks: f.get(11)?.parse::<u64>().ok()? + f.get(12)?.parse::<u64>().ok()?,
-        rss_pages: f.get(21)?.parse().ok()?,
-    })
+    Some(Stat { ppid: f.get(1)?.parse().ok()?, ticks: f.get(11)?.parse::<u64>().ok()? + f.get(12)?.parse::<u64>().ok()?, rss_pages: f.get(21)?.parse().ok()? })
 }
 
 fn written(pid: u32) -> Option<u64> {
     let text = std::fs::read_to_string(format!("/proc/{pid}/io")).ok()?;
-    text.lines()
-        .find_map(|l| l.strip_prefix("write_bytes:"))
-        .and_then(|v| v.trim().parse().ok())
+    text.lines().find_map(|l| l.strip_prefix("write_bytes:")).and_then(|v| v.trim().parse().ok())
 }
 
 /// /proc/stat: the line of all the cores, then one a core (user nice system idle iowait irq
@@ -129,13 +105,7 @@ fn cpu_lines() -> Vec<Vec<u64>> {
         .unwrap_or_default()
         .lines()
         .filter(|l| l.starts_with("cpu"))
-        .map(|l| {
-            l.split_whitespace()
-                .skip(1)
-                .take(8)
-                .filter_map(|v| v.parse().ok())
-                .collect()
-        })
+        .map(|l| l.split_whitespace().skip(1).take(8).filter_map(|v| v.parse().ok()).collect())
         .collect()
 }
 
@@ -154,21 +124,12 @@ fn shares(a: &[u64], b: &[u64]) -> (f32, f32, f32) {
 /// The machine's processor now, and its last 10 minutes (%).
 pub fn cpu() -> (Cpu, Vec<f32>) {
     let st = STATE.lock().unwrap();
-    st.as_ref()
-        .map(|s| (s.cpu, s.cpu_history.iter().copied().collect()))
-        .unwrap_or_default()
+    st.as_ref().map(|s| (s.cpu, s.cpu_history.iter().copied().collect())).unwrap_or_default()
 }
 
 /// Stops what was started for `key` (its processes and theirs). How many were stopped.
 pub fn stop(key: &str) -> usize {
-    let pids: Vec<u32> = PIDS
-        .lock()
-        .unwrap()
-        .get_or_insert_with(HashMap::new)
-        .iter()
-        .filter(|(_, o)| o.key == key)
-        .map(|(p, _)| *p)
-        .collect();
+    let pids: Vec<u32> = PIDS.lock().unwrap().get_or_insert_with(HashMap::new).iter().filter(|(_, o)| o.key == key).map(|(p, _)| *p).collect();
     for p in &pids {
         // Its process group too (a browser and its own processes).
         unsafe {
@@ -191,9 +152,7 @@ pub fn sample() -> Vec<Use> {
     let mut all: HashMap<u32, Stat> = HashMap::new();
     if let Ok(dir) = std::fs::read_dir("/proc") {
         for e in dir.flatten() {
-            let Some(pid) = e.file_name().to_str().and_then(|s| s.parse::<u32>().ok()) else {
-                continue;
-            };
+            let Some(pid) = e.file_name().to_str().and_then(|s| s.parse::<u32>().ok()) else { continue };
             if let Some(s) = stat(&format!("/proc/{pid}/stat")) {
                 all.insert(pid, s);
             }
@@ -215,40 +174,20 @@ pub fn sample() -> Vec<Use> {
                 None => break,
             }
         }
-        Owner {
-            key: SERVER.into(),
-            role: "Short tasks",
-        }
+        Owner { key: SERVER.into(), role: "Short tasks" }
     };
-    let ours: Vec<u32> = all
-        .keys()
-        .copied()
-        .filter(|&p| p != me && is_under(p, me, &all))
-        .collect();
+    let ours: Vec<u32> = all.keys().copied().filter(|&p| p != me && is_under(p, me, &all)).collect();
     let mut st_guard = STATE.lock().unwrap();
     let st = st_guard.get_or_insert_with(State::default);
     let now = Instant::now();
-    let dt = st
-        .at
-        .map(|a| now.duration_since(a).as_secs_f64())
-        .filter(|d| *d > 0.2);
+    let dt = st.at.map(|a| now.duration_since(a).as_secs_f64()).filter(|d| *d > 0.2);
     st.at = Some(now);
     // The machine: in all, its busiest core, interrupts, steal.
     let lines = cpu_lines();
     if lines.len() == st.cpu_ticks.len() && !lines.is_empty() {
         let (total, softirq, steal) = shares(&st.cpu_ticks[0], &lines[0]);
-        let busiest = lines
-            .iter()
-            .zip(&st.cpu_ticks)
-            .skip(1)
-            .map(|(b, a)| shares(a, b).0)
-            .fold(0f32, f32::max);
-        st.cpu = Cpu {
-            total,
-            busiest_core: busiest,
-            softirq,
-            steal,
-        };
+        let busiest = lines.iter().zip(&st.cpu_ticks).skip(1).map(|(b, a)| shares(a, b).0).fold(0f32, f32::max);
+        st.cpu = Cpu { total, busiest_core: busiest, softirq, steal };
         st.cpu_history.push_back(total);
         while st.cpu_history.len() > HISTORY {
             st.cpu_history.pop_front();
@@ -257,10 +196,7 @@ pub fn sample() -> Vec<Use> {
     st.cpu_ticks = lines;
     let mut uses: HashMap<String, Use> = HashMap::new();
     let mut add = |o: &Owner, cores: f64, memory: u64, writes: f64| {
-        let u = uses.entry(o.key.clone()).or_insert_with(|| Use {
-            key: o.key.clone(),
-            ..Default::default()
-        });
+        let u = uses.entry(o.key.clone()).or_insert_with(|| Use { key: o.key.clone(), ..Default::default() });
         u.cores += cores;
         u.memory += memory;
         u.writes += writes;
@@ -293,16 +229,10 @@ pub fn sample() -> Vec<Use> {
     let mut tagged_ticks = 0f64;
     if let Ok(dir) = std::fs::read_dir("/proc/self/task") {
         for e in dir.flatten() {
-            let Some(tid) = e.file_name().to_str().and_then(|s| s.parse::<u32>().ok()) else {
-                continue;
-            };
+            let Some(tid) = e.file_name().to_str().and_then(|s| s.parse::<u32>().ok()) else { continue };
             alive.insert(tid);
-            let Some(o) = tids.get(&tid).cloned() else {
-                continue;
-            };
-            let Some(s) = stat(&format!("/proc/self/task/{tid}/stat")) else {
-                continue;
-            };
+            let Some(o) = tids.get(&tid).cloned() else { continue };
+            let Some(s) = stat(&format!("/proc/self/task/{tid}/stat")) else { continue };
             let before = st.thread_ticks.insert(tid, s.ticks);
             if let (Some(dt), Some(b)) = (dt, before) {
                 let c = s.ticks.saturating_sub(b) as f64 / tck / dt;
@@ -321,34 +251,20 @@ pub fn sample() -> Vec<Use> {
         let w = written(me);
         let wbefore = w.and_then(|w| st.writes.insert(me, w));
         let cores = match (dt, before) {
-            (Some(dt), Some(b)) => {
-                (s.ticks.saturating_sub(b) as f64 / tck / dt - tagged_ticks).max(0.0)
-            }
+            (Some(dt), Some(b)) => (s.ticks.saturating_sub(b) as f64 / tck / dt - tagged_ticks).max(0.0),
             _ => 0.0,
         };
         let writes = match (dt, w, wbefore) {
             (Some(dt), Some(w), Some(b)) => w.saturating_sub(b) as f64 / dt,
             _ => 0.0,
         };
-        add(
-            &Owner {
-                key: SERVER.into(),
-                role: "Interface and measures",
-            },
-            cores,
-            s.rss_pages * page,
-            writes,
-        );
+        add(&Owner { key: SERVER.into(), role: "Interface and measures" }, cores, s.rss_pages * page, writes);
         seen.insert(me);
     }
     st.ticks.retain(|p, _| seen.contains(p));
     st.writes.retain(|p, _| seen.contains(p));
     // The last 10 minutes of each (one that stopped keeps its history a while, at 0).
-    let keys: HashSet<String> = uses
-        .keys()
-        .cloned()
-        .chain(st.history.keys().cloned())
-        .collect();
+    let keys: HashSet<String> = uses.keys().cloned().chain(st.history.keys().cloned()).collect();
     for k in keys {
         let v = uses.get(&k).map_or(0.0, |u| u.cores as f32);
         let h = st.history.entry(k).or_default();
@@ -357,15 +273,10 @@ pub fn sample() -> Vec<Use> {
             h.pop_front();
         }
     }
-    st.history
-        .retain(|k, h| uses.contains_key(k) || h.iter().any(|v| *v > 0.0));
+    st.history.retain(|k, h| uses.contains_key(k) || h.iter().any(|v| *v > 0.0));
     let mut out: Vec<Use> = uses.into_values().collect();
     for u in &mut out {
-        u.history = st
-            .history
-            .get(&u.key)
-            .map(|h| h.iter().copied().collect())
-            .unwrap_or_default();
+        u.history = st.history.get(&u.key).map(|h| h.iter().copied().collect()).unwrap_or_default();
     }
     out.sort_by(|a, b| b.cores.total_cmp(&a.cores));
     st.last = out.clone();
@@ -385,12 +296,7 @@ fn is_under(mut pid: u32, root: u32, all: &HashMap<u32, Stat>) -> bool {
 
 /// The last sample.
 pub fn last() -> Vec<Use> {
-    STATE
-        .lock()
-        .unwrap()
-        .as_ref()
-        .map(|s| s.last.clone())
-        .unwrap_or_default()
+    STATE.lock().unwrap().as_ref().map(|s| s.last.clone()).unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -415,10 +321,7 @@ mod tests {
         let a = [100, 0, 100, 700, 0, 0, 0, 0];
         let b = [200, 0, 150, 750, 0, 0, 50, 50];
         let (busy, soft, steal) = shares(&a, &b);
-        assert!(
-            (busy - 83.3).abs() < 0.1 && (soft - 16.7).abs() < 0.1 && (steal - 16.7).abs() < 0.1,
-            "{busy} {soft} {steal}"
-        );
+        assert!((busy - 83.3).abs() < 0.1 && (soft - 16.7).abs() < 0.1 && (steal - 16.7).abs() < 0.1, "{busy} {soft} {steal}");
     }
 
     #[test]
@@ -426,8 +329,6 @@ mod tests {
         tag_thread("rec:test", "Receiving");
         let a = sample();
         assert!(a.iter().any(|u| u.key == SERVER));
-        assert!(a
-            .iter()
-            .any(|u| u.key == "rec:test" && u.roles == vec!["Receiving"]));
+        assert!(a.iter().any(|u| u.key == "rec:test" && u.roles == vec!["Receiving"]));
     }
 }

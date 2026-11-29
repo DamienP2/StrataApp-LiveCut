@@ -1,0 +1,12 @@
+id = "livecut"
+name = "Strata LiveCut"
+version = "0.1.0"
+icon = "scissors"
+port = 8101
+access = "/strata/access"
+
+[requires]
+core = ">=0.5.24, <1"
+
+[run]
+command = "bin/strata-livecut"

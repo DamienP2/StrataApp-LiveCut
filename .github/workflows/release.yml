@@ -3,102 +3,77 @@ name: Release
 on:
   push:
     tags: ["v*"]
-  # Or from GitHub: Actions › Release › Run workflow, with the version (the tag is created).
+  # Ou depuis GitHub : Actions › Release › Run workflow, avec la version (l'étiquette est créée).
   workflow_dispatch:
     inputs:
       version:
-        description: "Version à publier (ex. 0.2.0)"
-        required: true
-
-env:
-  # "0.2.1", "v0.2.1" or the pushed tag; each job writes the clean tag (v0.2.1) to $TAG.
-  TAG_IN: ${{ github.event_name == 'workflow_dispatch' && inputs.version || github.ref_name }}
+        description: "Version à publier (ex. 0.1.0) ; vide : construire sans publier"
+        required: false
+        default: ""
 
 permissions:
   contents: write
 
+concurrency:
+  group: release-${{ github.ref }}
+
 jobs:
-  web:
+  release:
     runs-on: ubuntu-22.04
     steps:
-      - name: Tag
-        run: echo "TAG=v$(echo "$TAG_IN" | tr -d ' ' | sed 's/^[vV]*//')" >>"$GITHUB_ENV"
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: npm
           cache-dependency-path: web/package-lock.json
-      - name: Version from the tag
-        run: scripts/set-version.sh "$TAG"
-      - name: Build the web app
+
+      - name: Version
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          IN="${INPUT_VERSION:-$GITHUB_REF_NAME}"
+          case "$IN" in v*|V*|[0-9]*) ;; *) IN="v$(grep -m1 '^version' strata-app.toml | cut -d'"' -f2)" ;; esac
+          V=$(scripts/set-version.sh "$IN" | sed 's/^version //')
+          echo "VERSION=$V" >> "$GITHUB_ENV"
+
+      - name: Interface
         working-directory: web
         run: |
           npm ci
           node scripts/i18n-check.mjs
           npm run build
-      - uses: actions/upload-artifact@v4
-        with:
-          name: web-dist
-          path: web/dist
-          if-no-files-found: error
 
-  build:
-    needs: web
-    strategy:
-      fail-fast: true
-      matrix:
-        include:
-          - platform: linux-x86_64
-            runner: ubuntu-22.04
-          - platform: linux-arm64
-            runner: ubuntu-22.04-arm
-    runs-on: ${{ matrix.runner }}
-    steps:
-      - name: Tag
-        run: echo "TAG=v$(echo "$TAG_IN" | tr -d ' ' | sed 's/^[vV]*//')" >>"$GITHUB_ENV"
-      - uses: actions/checkout@v4
-      - name: Version from the tag
-        id: version
-        run: echo "version=$(scripts/set-version.sh "$TAG" | sed 's/^version //')" >>"$GITHUB_OUTPUT"
-      - uses: actions/download-artifact@v4
-        with:
-          name: web-dist
-          path: web/dist
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-        with:
-          key: ${{ matrix.platform }}
-      - name: Build the server
+
+      - name: Serveur
+        env:
+          STRATA_VERSION: ${{ env.VERSION }}
         run: cargo build --release --locked -p strata-cut-server
-      - name: Check the version
-        run: test "$(target/release/strata-cut --version)" = "strata-cut ${{ steps.version.outputs.version }}"
-      - name: Update package
+
+      - name: Archive
         run: |
-          name="Strata-Cut-${{ steps.version.outputs.version }}-${{ matrix.platform }}"
-          mkdir -p "dist/$name"
-          cp target/release/strata-cut "dist/$name/strata-cut"
-          tar -C dist -czf "dist/$name.tar.gz" "$name"
+          NAME="livecut-$VERSION-linux-x86_64"
+          mkdir -p "build/$NAME/bin" dist
+          cp target/release/strata-livecut "build/$NAME/bin/"
+          cp strata-app.toml README.md "build/$NAME/"
+          test "$("build/$NAME/bin/strata-livecut" --version)" = "strata-livecut $VERSION"
+          tar -C build -czf "dist/$NAME.tar.gz" "$NAME"
+
+      - name: Fiche et empreintes
+        run: node scripts/release-manifest.mjs dist "$VERSION" livecut strata-app.toml
+
       - uses: actions/upload-artifact@v4
         with:
-          name: package-${{ matrix.platform }}
-          path: dist/*.tar.gz
-          if-no-files-found: error
+          name: livecut-${{ env.VERSION }}
+          path: dist/*
 
-  release:
-    needs: build
-    runs-on: ubuntu-22.04
-    steps:
-      - name: Tag
-        run: echo "TAG=v$(echo "$TAG_IN" | tr -d ' ' | sed 's/^[vV]*//')" >>"$GITHUB_ENV"
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: package-*
-          path: dist
-          merge-multiple: true
-      - uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ env.TAG }}
-          target_commitish: ${{ github.sha }}
-          files: dist/*.tar.gz
-          generate_release_notes: true
+      - name: Publication
+        if: github.ref_type == 'tag' || inputs.version != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="v$VERSION"; [ "$GITHUB_REF_TYPE" = tag ] && TAG="$GITHUB_REF_NAME"
+          PRE=""; case "$VERSION" in *-*) PRE="--prerelease" ;; esac
+          gh release create "$TAG" dist/* --target "$GITHUB_SHA" --title "Strata LiveCut $VERSION" --generate-notes $PRE

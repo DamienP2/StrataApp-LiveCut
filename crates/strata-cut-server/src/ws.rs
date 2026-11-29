@@ -55,12 +55,7 @@ async fn run(s: Shared, me: User, mut socket: WebSocket) {
     // Subscribe before the hello: nothing is missed in between.
     let mut events = s.events.subscribe();
     let mut closing = s.closing.subscribe();
-    if *closing.borrow()
-        || socket
-            .send(Message::Text(hello(&s, &me).to_string().into()))
-            .await
-            .is_err()
-    {
+    if *closing.borrow() || socket.send(Message::Text(hello(&s, &me).to_string().into())).await.is_err() {
         return;
     }
     loop {

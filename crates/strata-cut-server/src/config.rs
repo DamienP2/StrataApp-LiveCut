@@ -58,10 +58,7 @@ pub struct LiveDelay {
 
 impl Default for LiveDelay {
     fn default() -> Self {
-        LiveDelay {
-            enabled: true,
-            seconds: 10.0,
-        }
+        LiveDelay { enabled: true, seconds: 10.0 }
     }
 }
 
@@ -99,10 +96,7 @@ fn default_name() -> String {
     BRAND.into()
 }
 fn default_timezone() -> String {
-    jiff::tz::TimeZone::system()
-        .iana_name()
-        .unwrap_or("UTC")
-        .to_string()
+    jiff::tz::TimeZone::system().iana_name().unwrap_or("UTC").to_string()
 }
 
 impl Default for ServerConfig {
@@ -118,18 +112,13 @@ impl ServerConfig {
 
     pub fn load(data_dir: &Path) -> Self {
         let path = Self::path(data_dir);
-        let raw: Option<serde_json::Value> = std::fs::read(&path)
-            .ok()
-            .and_then(|d| serde_json::from_slice(&d).ok());
-        let mut cfg: ServerConfig = raw
-            .as_ref()
-            .and_then(|v| serde_json::from_value(v.clone()).ok())
-            .unwrap_or_else(|| {
-                if path.exists() {
-                    tracing::error!("{}: invalid, default settings used", path.display());
-                }
-                Self::default()
-            });
+        let raw: Option<serde_json::Value> = std::fs::read(&path).ok().and_then(|d| serde_json::from_slice(&d).ok());
+        let mut cfg: ServerConfig = raw.as_ref().and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_else(|| {
+            if path.exists() {
+                tracing::error!("{}: invalid, default settings used", path.display());
+            }
+            Self::default()
+        });
         cfg.normalize();
         if raw.as_ref() != Some(&serde_json::to_value(&cfg).unwrap()) {
             if let Err(e) = cfg.save(data_dir) {
@@ -179,17 +168,10 @@ impl ServerConfig {
         if !YOUTUBE_CLIENTS.contains(&y.client.as_str()) {
             return Err("unknown youtube client".into());
         }
-        if !y.proxy.is_empty()
-            && !["http://", "https://", "socks5://", "socks5h://"]
-                .iter()
-                .any(|p| y.proxy.starts_with(p))
-        {
+        if !y.proxy.is_empty() && !["http://", "https://", "socks5://", "socks5h://"].iter().any(|p| y.proxy.starts_with(p)) {
             return Err("the proxy starts with http://, https:// or socks5://".into());
         }
-        if [&y.po_token, &y.visitor_data, &y.proxy]
-            .iter()
-            .any(|v| v.contains(char::is_whitespace) || v.len() > 4096)
-        {
+        if [&y.po_token, &y.visitor_data, &y.proxy].iter().any(|v| v.contains(char::is_whitespace) || v.len() > 4096) {
             return Err("a youtube setting holds spaces or is too long".into());
         }
         if y.cookies.len() > 1 << 20 {
@@ -204,18 +186,10 @@ impl ServerConfig {
     }
 
     pub fn recordings_dir(&self, data_dir: &Path) -> PathBuf {
-        if self.recordings_dir.is_empty() {
-            data_dir.join("loops")
-        } else {
-            PathBuf::from(&self.recordings_dir)
-        }
+        if self.recordings_dir.is_empty() { data_dir.join("loops") } else { PathBuf::from(&self.recordings_dir) }
     }
 
     pub fn clips_dir(&self, data_dir: &Path) -> PathBuf {
-        if self.clips_dir.is_empty() {
-            data_dir.join("clips")
-        } else {
-            PathBuf::from(&self.clips_dir)
-        }
+        if self.clips_dir.is_empty() { data_dir.join("clips") } else { PathBuf::from(&self.clips_dir) }
     }
 }

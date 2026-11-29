@@ -1,17 +1,17 @@
 //! The recorders: one FFmpeg process per source, writing a loop of segments
 //! that never stops (the oldest minutes are removed as new ones arrive).
-pub mod index;
 mod media;
+pub mod index;
 pub(crate) mod run;
 pub use run::AUDIO_SYNC;
-pub mod core_in;
-pub mod epg;
-pub mod logo;
-pub mod pattern;
-pub mod probe;
-pub mod schedule;
-mod udp_in;
 pub mod web;
+pub mod epg;
+pub mod schedule;
+pub mod probe;
+pub mod pattern;
+pub mod logo;
+pub mod core_in;
+mod udp_in;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -176,31 +176,9 @@ pub struct RecorderConfig {
 pub fn rate_args(kbps: u32, cbr: bool) -> Vec<String> {
     let k = format!("{kbps}k");
     if cbr {
-        [
-            "-b:v",
-            &k,
-            "-minrate",
-            &k,
-            "-maxrate",
-            &k,
-            "-bufsize",
-            &k,
-            "-x264-params",
-            "nal-hrd=cbr",
-        ]
-        .map(String::from)
-        .to_vec()
+        ["-b:v", &k, "-minrate", &k, "-maxrate", &k, "-bufsize", &k, "-x264-params", "nal-hrd=cbr"].map(String::from).to_vec()
     } else {
-        [
-            "-crf",
-            "20",
-            "-maxrate",
-            &k,
-            "-bufsize",
-            &format!("{}k", kbps * 2),
-        ]
-        .map(String::from)
-        .to_vec()
+        ["-crf", "20", "-maxrate", &k, "-bufsize", &format!("{}k", kbps * 2)].map(String::from).to_vec()
     }
 }
 
@@ -323,8 +301,7 @@ impl RecorderConfig {
         if web::platform(&self.url) != "youtube" {
             return Err("only youtube lives are recorded".into());
         }
-        if self.cookies != MASKED && !self.cookies.trim().is_empty() && !self.cookies.contains('\t')
-        {
+        if self.cookies != MASKED && !self.cookies.trim().is_empty() && !self.cookies.contains('\t') {
             return Err("the cookies are a cookies.txt file (netscape format)".into());
         }
         if self.cookies.len() > 1_000_000 {
@@ -473,9 +450,7 @@ impl Content {
 
 /// `scheme://user:pass@host:port/path?query` → `scheme://host:port`; a name (NDI, DeckLink) as it is.
 pub fn only_host(url: &str) -> String {
-    let Some((scheme, rest)) = url.split_once("://") else {
-        return url.to_string();
-    };
+    let Some((scheme, rest)) = url.split_once("://") else { return url.to_string() };
     let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
     let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
     format!("{scheme}://{host}")
@@ -576,9 +551,7 @@ impl Rec {
     /// The preview could not keep up and dropped some of the stream (logged once a minute at most).
     pub fn preview_dropped(&self) {
         let now = now_ms();
-        let last = self
-            .preview_dropped_at
-            .swap(now, std::sync::atomic::Ordering::Relaxed);
+        let last = self.preview_dropped_at.swap(now, std::sync::atomic::Ordering::Relaxed);
         if now - last >= 60_000 {
             tracing::warn!("{}: the server is too busy, the preview drops some of the stream (the recording is whole)", self.config().name);
         }
@@ -607,8 +580,7 @@ impl Rec {
 
     /// The stream comes now: the source records and its relay passed packets in the last 2 s.
     pub fn flowing(&self) -> bool {
-        self.state() == State::Recording
-            && now_ms() - self.last_packet.load(std::sync::atomic::Ordering::Relaxed) < 2000
+        self.state() == State::Recording && now_ms() - self.last_packet.load(std::sync::atomic::Ordering::Relaxed) < 2000
     }
 
     /// A picture black or frozen, a sound silent for 10 s: said in the journal, and when it ends.
@@ -635,16 +607,8 @@ impl Rec {
 
     pub fn refresh_status(&self) {
         let runs = self.runs.read().unwrap();
-        let oldest = runs
-            .iter()
-            .filter_map(Run::first_wall)
-            .reduce(f64::min)
-            .map(|w| w as i64);
-        let newest = runs
-            .iter()
-            .filter_map(Run::last_wall)
-            .reduce(f64::max)
-            .map(|w| w as i64);
+        let oldest = runs.iter().filter_map(Run::first_wall).reduce(f64::min).map(|w| w as i64);
+        let newest = runs.iter().filter_map(Run::last_wall).reduce(f64::max).map(|w| w as i64);
         let bytes: u64 = runs.iter().map(Run::bytes).sum();
         // The loop alone: what programmed slots recorded before it stays apart (proxies counted
         // in the same share as the originals).
@@ -652,29 +616,15 @@ impl Rec {
         let kept = self.kept.lock().unwrap().clone();
         let beyond = |seg: &index::Seg| seg.wall1() < cutoff && kept_in(&kept, seg);
         let segs = || runs.iter().flat_map(|r| r.master.iter());
-        let loop_from = segs()
-            .filter(|x| !beyond(x))
-            .map(|x| x.wall0)
-            .reduce(f64::min)
-            .map(|w| w as i64);
-        let (all, apart) = segs().fold((0u64, 0u64), |(a, b), x| {
-            (a + x.bytes, b + if beyond(x) { x.bytes } else { 0 })
-        });
-        let loop_bytes = if all > 0 {
-            bytes - (bytes as f64 * apart as f64 / all as f64) as u64
-        } else {
-            bytes
-        };
+        let loop_from = segs().filter(|x| !beyond(x)).map(|x| x.wall0).reduce(f64::min).map(|w| w as i64);
+        let (all, apart) = segs().fold((0u64, 0u64), |(a, b), x| (a + x.bytes, b + if beyond(x) { x.bytes } else { 0 }));
+        let loop_bytes = if all > 0 { bytes - (bytes as f64 * apart as f64 / all as f64) as u64 } else { bytes };
         // Bitrate over the last segments of the live run.
         let bitrate = runs.iter().rev().find(|r| r.live).map(|r| {
             let tail: Vec<_> = r.master.iter().rev().take(5).collect();
             let dur: f64 = tail.iter().map(|s| s.t1 - s.t0).sum();
             let b: u64 = tail.iter().map(|s| s.bytes).sum();
-            if dur > 0.0 {
-                (b as f64 * 8.0 / dur) as u64
-            } else {
-                0
-            }
+            if dur > 0.0 { (b as f64 * 8.0 / dur) as u64 } else { 0 }
         });
         let media = runs.iter().rev().find_map(|r| r.meta.media.clone());
         drop(runs);
@@ -684,53 +634,30 @@ impl Rec {
         s.bytes = bytes;
         s.loop_from = loop_from;
         s.loop_bytes = loop_bytes;
-        s.bitrate = if s.state == State::Recording {
-            bitrate.unwrap_or(0)
-        } else {
-            0
-        };
+        s.bitrate = if s.state == State::Recording { bitrate.unwrap_or(0) } else { 0 };
         if s.bitrate > 0 {
             s.measured = s.bitrate;
         }
         // The guide's programme now and the next one (without their long texts).
         let now = now_ms() as f64;
         let g = self.epg.lock().unwrap();
-        let short = |e: &epg::Event| epg::Event {
-            text: String::new(),
-            ..e.clone()
-        };
-        s.on_air = g
-            .events
-            .iter()
-            .find(|e| e.start <= now && now < e.end)
-            .map(short);
+        let short = |e: &epg::Event| epg::Event { text: String::new(), ..e.clone() };
+        s.on_air = g.events.iter().find(|e| e.start <= now && now < e.end).map(short);
         s.next = g.events.iter().find(|e| e.start > now).map(short);
         drop(g);
-        let cut = self
-            .space_trimmed
-            .load(std::sync::atomic::Ordering::Relaxed);
+        let cut = self.space_trimmed.load(std::sync::atomic::Ordering::Relaxed);
         let cfg = self.config();
         // The reception problems of the last 10 minutes (the status is already held: no new lock on it).
         {
             let now = now_ms();
             let g = self.glitches.lock().unwrap();
             let recent = g.0.iter().filter(|(t, _)| now - t < 600_000);
-            let (lost, damaged) = recent.fold((0u32, 0u32), |(a, b), (_, k)| {
-                if *k == Glitch::Lost {
-                    (a + 1, b)
-                } else {
-                    (a, b + 1)
-                }
-            });
+            let (lost, damaged) = recent.fold((0u32, 0u32), |(a, b), (_, k)| if *k == Glitch::Lost { (a + 1, b) } else { (a, b + 1) });
             drop(g);
             s.lost = lost;
             s.damaged = damaged;
             s.preview_lag = self.preview_lag.load(std::sync::atomic::Ordering::Relaxed);
-            s.preview_dropped = now
-                - self
-                    .preview_dropped_at
-                    .load(std::sync::atomic::Ordering::Relaxed)
-                < 600_000;
+            s.preview_dropped = now - self.preview_dropped_at.load(std::sync::atomic::Ordering::Relaxed) < 600_000;
             let c = self.content.lock().unwrap();
             let live = s.state == State::Recording;
             s.black_since = c.black.filter(|_| live);
@@ -784,15 +711,7 @@ fn prune_proxies(run: &mut Run, doomed: &mut Vec<PathBuf>) -> u64 {
                 doomed.push(run.wave_path(p.n));
                 run.audio.waves.remove(&p.n);
                 // The other sound tracks' fragment of the same number.
-                doomed.extend(
-                    (1..=PREVIEW_EXTRA)
-                        .map(|k| {
-                            run.dir
-                                .join(format!("audio{k}"))
-                                .join(format!("p{:08}.m4s", p.n))
-                        })
-                        .filter(|f| f.exists()),
-                );
+                doomed.extend((1..=PREVIEW_EXTRA).map(|k| run.dir.join(format!("audio{k}")).join(format!("p{:08}.m4s", p.n))).filter(|f| f.exists()));
             }
         }
     }
@@ -815,11 +734,7 @@ pub struct Limits {
 /// disk 5 % (10 GB at least), on another disk 1 % (1 GB at least); never more than a quarter.
 pub fn system_reserve(path: &Path, total: u64) -> u64 {
     let gb = 1u64 << 30;
-    if same_disk(path, Path::new("/")) {
-        (total / 20).max(10 * gb).min(total / 4)
-    } else {
-        (total / 100).max(gb).min(total / 4)
-    }
+    if same_disk(path, Path::new("/")) { (total / 20).max(10 * gb).min(total / 4) } else { (total / 100).max(gb).min(total / 4) }
 }
 
 /// Mb/s the browser proxies add to a source.
@@ -834,13 +749,7 @@ const DEFAULT_MBPS: f64 = 8.0;
 /// Bytes a full loop takes (proxies and 5 % included): at the bitrate measured,
 /// else the one given in the settings (former versions), else 8 Mb/s.
 pub fn loop_need(cfg: &RecorderConfig, measured_bps: u64) -> Option<u64> {
-    let mbps = if measured_bps > 0 {
-        measured_bps as f64 / 1e6
-    } else if cfg.bitrate > 0.0 {
-        cfg.bitrate
-    } else {
-        DEFAULT_MBPS
-    };
+    let mbps = if measured_bps > 0 { measured_bps as f64 / 1e6 } else if cfg.bitrate > 0.0 { cfg.bitrate } else { DEFAULT_MBPS };
     Some(((mbps + PROXY_MBPS) * 1e6 / 8.0 * 3600.0 * cfg.loop_hours as f64 * 1.05) as u64)
 }
 
@@ -863,12 +772,7 @@ pub fn same_disk(a: &Path, b: &Path) -> bool {
 
 impl Limits {
     pub fn from(cfg: &ServerConfig, data_dir: &Path) -> Self {
-        Limits {
-            loops_max: (cfg.loops_max_gb * 1e9) as u64,
-            clips_dir: cfg.clips_dir(data_dir),
-            clips_max: (cfg.clips_max_gb * 1e9) as u64,
-            programmed_keep_days: cfg.programmed_keep_days,
-        }
+        Limits { loops_max: (cfg.loops_max_gb * 1e9) as u64, clips_dir: cfg.clips_dir(data_dir), clips_max: (cfg.clips_max_gb * 1e9) as u64, programmed_keep_days: cfg.programmed_keep_days }
     }
     /// The free space always kept on the disk holding `path` (see `system_reserve`).
     pub fn min_free(&self, path: &Path, total: u64) -> u64 {
@@ -889,17 +793,12 @@ pub fn disk_space(path: &Path) -> Option<(u64, u64)> {
     if unsafe { libc::statvfs(c.as_ptr(), &mut st) } != 0 {
         return None;
     }
-    Some((
-        st.f_blocks as u64 * st.f_frsize as u64,
-        st.f_bavail as u64 * st.f_frsize as u64,
-    ))
+    Some((st.f_blocks as u64 * st.f_frsize as u64, st.f_bavail as u64 * st.f_frsize as u64))
 }
 
 /// Bytes taken by a folder and everything in it.
 pub fn dir_size(p: &Path) -> u64 {
-    let Ok(rd) = std::fs::read_dir(p) else {
-        return 0;
-    };
+    let Ok(rd) = std::fs::read_dir(p) else { return 0 };
     rd.flatten()
         .map(|e| match e.file_type() {
             Ok(t) if t.is_dir() => dir_size(&e.path()),
@@ -948,8 +847,7 @@ impl Manager {
             data_dir: data_dir.to_path_buf(),
             recordings_dir: Mutex::new(cfg.recordings_dir(data_dir)),
             dirs: Mutex::new({
-                let mut d: Vec<PathBuf> =
-                    crate::paths::read_json(&data_dir.join("loop-dirs.json")).unwrap_or_default();
+                let mut d: Vec<PathBuf> = crate::paths::read_json(&data_dir.join("loop-dirs.json")).unwrap_or_default();
                 if !d.contains(&cfg.recordings_dir(data_dir)) {
                     d.push(cfg.recordings_dir(data_dir));
                 }
@@ -962,17 +860,12 @@ impl Manager {
             ffmpeg: ffmpeg_path(),
             grabs: tokio::sync::Semaphore::new(4),
             schedules: schedule::Schedules::load(data_dir.join("schedules.json")),
-            tz: Mutex::new(
-                jiff::tz::TimeZone::get(&cfg.timezone).unwrap_or(jiff::tz::TimeZone::UTC),
-            ),
+            tz: Mutex::new(jiff::tz::TimeZone::get(&cfg.timezone).unwrap_or(jiff::tz::TimeZone::UTC)),
             unsaved: false.into(),
-            programmed: Mutex::new(
-                crate::paths::read_json(&data_dir.join("programmed.json")).unwrap_or_default(),
-            ),
+            programmed: Mutex::new(crate::paths::read_json(&data_dir.join("programmed.json")).unwrap_or_default()),
         });
         web::keep_updated(data_dir.to_path_buf());
-        let list: Vec<RecorderConfig> =
-            crate::paths::read_json(&m.config_path()).unwrap_or_default();
+        let list: Vec<RecorderConfig> = crate::paths::read_json(&m.config_path()).unwrap_or_default();
         for mut c in list {
             c.normalize();
             m.add(c);
@@ -996,9 +889,7 @@ impl Manager {
                     let _ = tokio::task::spawn_blocking(move || {
                         m2.enforce_space();
                         m2.forget_old_dirs();
-                        if m2.unsaved.load(std::sync::atomic::Ordering::Relaxed)
-                            && m2.save().is_ok()
-                        {
+                        if m2.unsaved.load(std::sync::atomic::Ordering::Relaxed) && m2.save().is_ok() {
                             tracing::info!("the recorders are saved again");
                         }
                     })
@@ -1008,26 +899,12 @@ impl Manager {
                 let now_t = now_ms();
                 for r in m.recs() {
                     r.refresh_status();
-                    let info = |o: Option<(schedule::Slot, i64, i64)>| {
-                        o.map(|(s, a, b)| SlotInfo {
-                            name: s.name,
-                            start: a,
-                            end: b,
-                        })
-                    };
+                    let info = |o: Option<(schedule::Slot, i64, i64)>| o.map(|(s, a, b)| SlotInfo { name: s.name, start: a, end: b });
                     // Never recorded: its slots record nothing, none is shown as on or to come.
-                    let (slot, next) = if r.config().slots_off {
-                        (None, None)
-                    } else {
-                        (
-                            info(m.schedules.active(&r.id, &tz, now_t)),
-                            info(m.schedules.next(&r.id, &tz, now_t)),
-                        )
-                    };
+                    let (slot, next) = if r.config().slots_off { (None, None) } else { (info(m.schedules.active(&r.id, &tz, now_t)), info(m.schedules.next(&r.id, &tz, now_t))) };
                     // A slot recording: what it records is kept longer than the loop.
                     if let Some(s) = &slot {
-                        if r.state() == State::Recording && r.config().protocol != Protocol::Pattern
-                        {
+                        if r.state() == State::Recording && r.config().protocol != Protocol::Pattern {
                             m.keep_programmed(&r.id, (s.start - PREROLL_MS) as f64, s.end as f64);
                         }
                     }
@@ -1043,8 +920,7 @@ impl Manager {
                 }
                 let now = m.status_json();
                 if now != last {
-                    m.events
-                        .send(Audience::All, json!({"type": "status", "status": now}));
+                    m.events.send(Audience::All, json!({"type": "status", "status": now}));
                     last = now;
                 }
             }
@@ -1072,52 +948,18 @@ impl Manager {
         let recs: Vec<(String, Vec<(i64, Glitch)>)> = self
             .recs()
             .iter()
-            .map(|r| {
-                (
-                    r.config().name,
-                    r.glitches
-                        .lock()
-                        .unwrap()
-                        .0
-                        .iter()
-                        .filter(|(t, _)| now - t < 600_000)
-                        .copied()
-                        .collect::<Vec<_>>(),
-                )
-            })
+            .map(|r| (r.config().name, r.glitches.lock().unwrap().0.iter().filter(|(t, _)| now - t < 600_000).copied().collect::<Vec<_>>()))
             .filter(|(_, e)| !e.is_empty())
             .collect();
         // What the cards received meanwhile (said when something went wrong): a card close to its
         // speed loses what comes on top, before this server sees it.
         let load = std::mem::take(&mut *self.nic_load.lock().unwrap());
         let mut lines = glitch_lines(&recs, dropped, nic);
-        if !lines.is_empty()
-            || self.recs().iter().any(|r| {
-                r.net.seen.load(std::sync::atomic::Ordering::Relaxed) > 0
-                    && r.net.missing.load(std::sync::atomic::Ordering::Relaxed) > 0
-            })
-        {
-            lines.extend(
-                load.iter()
-                    .filter(|(_, l)| l.samples > 0)
-                    .map(|(card, l)| nic_load_line(card, l)),
-            );
+        if !lines.is_empty() || self.recs().iter().any(|r| r.net.seen.load(std::sync::atomic::Ordering::Relaxed) > 0 && r.net.missing.load(std::sync::atomic::Ordering::Relaxed) > 0) {
+            lines.extend(load.iter().filter(|(_, l)| l.samples > 0).map(|(card, l)| nic_load_line(card, l)));
         }
         // The last bytes stay: the next ten minutes go on from them.
-        *self.nic_load.lock().unwrap() = load
-            .into_iter()
-            .map(|(k, l)| {
-                (
-                    k,
-                    NicLoad {
-                        last: l.last,
-                        speed: l.speed,
-                        now_mbps: l.now_mbps,
-                        ..Default::default()
-                    },
-                )
-            })
-            .collect();
+        *self.nic_load.lock().unwrap() = load.into_iter().map(|(k, l)| (k, NicLoad { last: l.last, speed: l.speed, now_mbps: l.now_mbps, ..Default::default() })).collect();
         for line in lines {
             tracing::warn!("{line}");
         }
@@ -1125,8 +967,7 @@ impl Manager {
         // witness of a multicast source saw arrive on the network card.
         for r in self.recs() {
             let name = r.config().name;
-            let take =
-                |a: &std::sync::atomic::AtomicU64| a.swap(0, std::sync::atomic::Ordering::Relaxed);
+            let take = |a: &std::sync::atomic::AtomicU64| a.swap(0, std::sync::atomic::Ordering::Relaxed);
             let (video, audio) = (take(&r.damage[0]), take(&r.damage[1]));
             if video + audio > 0 {
                 tracing::warn!("{name}: damaged in the last 10 minutes: {video} packets of picture, {audio} of sound");
@@ -1165,10 +1006,7 @@ impl Manager {
         }
         let mut dirs = self.dirs.lock().unwrap();
         if !dirs.contains(&dir) {
-            tracing::info!(
-                "the loops now go to {}; the former ones stay readable until they roll out",
-                dir.display()
-            );
+            tracing::info!("the loops now go to {}; the former ones stay readable until they roll out", dir.display());
             dirs.push(dir.clone());
             let _ = crate::paths::write_json(&self.data_dir.join("loop-dirs.json"), &*dirs, false);
         }
@@ -1186,18 +1024,7 @@ impl Manager {
     /// Former loop folders that no recording uses any more are forgotten (their empty folders removed).
     fn forget_old_dirs(&self) {
         let current = self.recordings_dir();
-        let used: Vec<PathBuf> = self
-            .recs()
-            .iter()
-            .flat_map(|r| {
-                r.runs
-                    .read()
-                    .unwrap()
-                    .iter()
-                    .map(|x| x.dir.clone())
-                    .collect::<Vec<_>>()
-            })
-            .collect();
+        let used: Vec<PathBuf> = self.recs().iter().flat_map(|r| r.runs.read().unwrap().iter().map(|x| x.dir.clone()).collect::<Vec<_>>()).collect();
         let mut dirs = self.dirs.lock().unwrap();
         let before = dirs.len();
         dirs.retain(|d| {
@@ -1217,26 +1044,12 @@ impl Manager {
 
     /// Bytes of the loops stored on the disk holding `dir`.
     pub fn loops_bytes_under(&self, dir: &Path) -> u64 {
-        self.recs()
-            .iter()
-            .map(|r| {
-                r.runs
-                    .read()
-                    .unwrap()
-                    .iter()
-                    .filter(|x| same_disk(&x.dir, dir))
-                    .map(Run::bytes)
-                    .sum::<u64>()
-            })
-            .sum()
+        self.recs().iter().map(|r| r.runs.read().unwrap().iter().filter(|x| same_disk(&x.dir, dir)).map(Run::bytes).sum::<u64>()).sum()
     }
 
     /// Bytes taken by all the loops.
     pub fn loops_bytes(&self) -> u64 {
-        self.recs()
-            .iter()
-            .map(|r| r.runs.read().unwrap().iter().map(Run::bytes).sum::<u64>())
-            .sum()
+        self.recs().iter().map(|r| r.runs.read().unwrap().iter().map(Run::bytes).sum::<u64>()).sum()
     }
 
     /// Keeps the loops within their limit and the disk from filling up:
@@ -1245,14 +1058,8 @@ impl Manager {
         let lim = self.limits.lock().unwrap().clone();
         let current = self.recordings_dir();
         let used = self.loops_bytes();
-        let quota_need = if lim.loops_max > 0 {
-            used.saturating_sub(lim.loops_max)
-        } else {
-            0
-        };
-        let disk_need = disk_space(&current)
-            .map(|(total, free)| lim.min_free(&current, total).saturating_sub(free))
-            .unwrap_or(0);
+        let quota_need = if lim.loops_max > 0 { used.saturating_sub(lim.loops_max) } else { 0 };
+        let disk_need = disk_space(&current).map(|(total, free)| lim.min_free(&current, total).saturating_sub(free)).unwrap_or(0);
         let need = quota_need.max(disk_need);
         if need == 0 {
             return;
@@ -1276,21 +1083,9 @@ impl Manager {
                     if disk_only && !run.dir.starts_with(&current) {
                         continue;
                     }
-                    let pin = pins
-                        .iter()
-                        .filter(|p| p.recorder == recs[ri].id && p.run == run.meta.id)
-                        .map(|p| p.from)
-                        .reduce(f64::min);
-                    let may = if run.live {
-                        run.master.len().saturating_sub(2)
-                    } else {
-                        run.master.len()
-                    };
-                    let Some(i) = run.master.iter().take(may).position(|s| {
-                        !pin.is_some_and(|f| s.t1 > f) && (programmed_too || !kept_in(&kept[ri], s))
-                    }) else {
-                        continue;
-                    };
+                    let pin = pins.iter().filter(|p| p.recorder == recs[ri].id && p.run == run.meta.id).map(|p| p.from).reduce(f64::min);
+                    let may = if run.live { run.master.len().saturating_sub(2) } else { run.master.len() };
+                    let Some(i) = run.master.iter().take(may).position(|s| !pin.is_some_and(|f| s.t1 > f) && (programmed_too || !kept_in(&kept[ri], s))) else { continue };
                     let w = run.master[i].wall0;
                     if best.is_none_or(|b| w < b.3) {
                         best = Some((ri, ui, i, w));
@@ -1312,9 +1107,7 @@ impl Manager {
             if !touched.contains(&(ri, ui)) {
                 touched.push((ri, ui));
             }
-            recs[ri]
-                .space_trimmed
-                .store(now_ms(), std::sync::atomic::Ordering::Relaxed);
+            recs[ri].space_trimmed.store(now_ms(), std::sync::atomic::Ordering::Relaxed);
         }
         for &(ri, ui) in &touched {
             if !guards[ri][ui].master.is_empty() {
@@ -1323,10 +1116,7 @@ impl Manager {
         }
         drop(guards);
         if freed > 0 {
-            tracing::warn!(
-                "disk space: the oldest recordings were removed ({} MB) to stay within the limits",
-                freed >> 20
-            );
+            tracing::warn!("disk space: the oldest recordings were removed ({} MB) to stay within the limits", freed >> 20);
         }
         for p in doomed {
             if let Err(e) = std::fs::remove_file(&p) {
@@ -1342,12 +1132,7 @@ impl Manager {
     }
 
     pub fn get(&self, id: &str) -> Option<Arc<Rec>> {
-        self.recs
-            .lock()
-            .unwrap()
-            .iter()
-            .find(|r| r.id == id)
-            .cloned()
+        self.recs.lock().unwrap().iter().find(|r| r.id == id).cloned()
     }
 
     /// The Streamer shows a test pattern: it is made (and kept made a little while).
@@ -1356,10 +1141,7 @@ impl Manager {
         if r.config().protocol != Protocol::Pattern {
             return Ok(());
         }
-        let was = now_ms()
-            - r.demand
-                .swap(now_ms(), std::sync::atomic::Ordering::Relaxed)
-            >= DEMAND_MS;
+        let was = now_ms() - r.demand.swap(now_ms(), std::sync::atomic::Ordering::Relaxed) >= DEMAND_MS;
         if was {
             r.wake.notify_one();
         }
@@ -1382,8 +1164,7 @@ impl Manager {
     fn save(&self) -> std::io::Result<()> {
         let list: Vec<RecorderConfig> = self.recs().iter().map(|r| r.config()).collect();
         let r = crate::paths::write_json(&self.config_path(), &list, true);
-        self.unsaved
-            .store(r.is_err(), std::sync::atomic::Ordering::Relaxed);
+        self.unsaved.store(r.is_err(), std::sync::atomic::Ordering::Relaxed);
         if let Err(e) = &r {
             tracing::error!("the recorders could not be saved ({e}): tried again every 10 s");
         }
@@ -1392,53 +1173,16 @@ impl Manager {
 
     fn add(self: &Arc<Self>, c: RecorderConfig) -> Arc<Rec> {
         let dir = self.recordings_dir().join(&c.id);
-        let mut runs: Vec<Run> = self
-            .dirs
-            .lock()
-            .unwrap()
-            .iter()
-            .flat_map(|d| load_runs(&d.join(&c.id)))
-            .collect();
+        let mut runs: Vec<Run> = self.dirs.lock().unwrap().iter().flat_map(|d| load_runs(&d.join(&c.id))).collect();
         runs.sort_by_key(|r| r.meta.started);
         let guide = epg::Guide::load(&epg::path(&self.data_dir, &c.id));
-        let found: epg::Found =
-            crate::paths::read_json(&epg::found_path(&self.data_dir, &c.id)).unwrap_or_default();
+        let found: epg::Found = crate::paths::read_json(&epg::found_path(&self.data_dir, &c.id)).unwrap_or_default();
         let found_known = found.stream.is_some();
         // The source's sound tracks, as its newest recording had them (no start again for them).
-        let extra_audio = runs
-            .iter()
-            .rev()
-            .find_map(|r| r.meta.media.as_ref())
-            .map(|m| m.audio_tracks.saturating_sub(1).min(PREVIEW_EXTRA))
-            .unwrap_or(0);
+        let extra_audio = runs.iter().rev().find_map(|r| r.meta.media.as_ref()).map(|m| m.audio_tracks.saturating_sub(1).min(PREVIEW_EXTRA)).unwrap_or(0);
         let rec = Arc::new(Rec {
             id: c.id.clone(),
-            status: Mutex::new(Status {
-                id: c.id.clone(),
-                state: State::Off,
-                since: now_ms(),
-                message: String::new(),
-                media: None,
-                bitrate: 0,
-                oldest: None,
-                newest: None,
-                bytes: 0,
-                loop_from: None,
-                loop_bytes: 0,
-                space_limited: false,
-                measured: 0,
-                on_air: None,
-                next: None,
-                slot: None,
-                next_slot: None,
-                lost: 0,
-                damaged: 0,
-                preview_lag: 0,
-                preview_dropped: false,
-                black_since: None,
-                frozen_since: None,
-                silent_since: None,
-            }),
+            status: Mutex::new(Status { id: c.id.clone(), state: State::Off, since: now_ms(), message: String::new(), media: None, bitrate: 0, oldest: None, newest: None, bytes: 0, loop_from: None, loop_bytes: 0, space_limited: false, measured: 0, on_air: None, next: None, slot: None, next_slot: None, lost: 0, damaged: 0, preview_lag: 0, preview_dropped: false, black_since: None, frozen_since: None, silent_since: None }),
             cfg: watch::channel(c).0,
             runs: RwLock::new(runs),
             stop: watch::channel(false).0,
@@ -1485,19 +1229,7 @@ impl Manager {
         let dir = self.recordings_dir();
         let (total, free) = disk_space(&dir)?;
         // Loops already on that disk count as space they may reuse.
-        let here: u64 = self
-            .recs()
-            .iter()
-            .map(|r| {
-                r.runs
-                    .read()
-                    .unwrap()
-                    .iter()
-                    .filter(|x| x.dir.starts_with(&dir))
-                    .map(Run::bytes)
-                    .sum::<u64>()
-            })
-            .sum();
+        let here: u64 = self.recs().iter().map(|r| r.runs.read().unwrap().iter().filter(|x| x.dir.starts_with(&dir)).map(Run::bytes).sum::<u64>()).sum();
         let mut cap = (free + here).saturating_sub(lim.min_free(&dir, total));
         if lim.clips_max > 0 && same_disk(&dir, &lim.clips_dir) {
             cap = cap.saturating_sub(lim.clips_max.saturating_sub(dir_size(&lim.clips_dir)));
@@ -1510,15 +1242,10 @@ impl Manager {
 
     /// Bytes reserved by the recorders that record (their full loops).
     pub fn reserved(&self) -> u64 {
-        self.recs()
-            .iter()
-            .filter_map(|r| {
-                let c = r.config();
-                self.counts(&c)
-                    .then(|| self.need_of(&c, r.status.lock().unwrap().measured))
-                    .flatten()
-            })
-            .sum()
+        self.recs().iter().filter_map(|r| {
+            let c = r.config();
+            self.counts(&c).then(|| self.need_of(&c, r.status.lock().unwrap().measured)).flatten()
+        }).sum()
     }
 
     pub fn tz(&self) -> jiff::tz::TimeZone {
@@ -1533,8 +1260,7 @@ impl Manager {
     /// The recorder takes space: it records all the time, or it has slots programmed (a source
     /// never recorded takes none, whatever its slots).
     pub fn counts(&self, c: &RecorderConfig) -> bool {
-        c.protocol != Protocol::Pattern
-            && (c.enabled || (!c.slots_off && self.schedules.of(&c.id).iter().any(|s| s.enabled)))
+        c.protocol != Protocol::Pattern && (c.enabled || (!c.slots_off && self.schedules.of(&c.id).iter().any(|s| s.enabled)))
     }
 
     /// A stopped recorder records during its slots, from a little before (the connection takes time).
@@ -1553,8 +1279,7 @@ impl Manager {
             }
         }
         let tz = self.tz();
-        self.schedules.active(id, &tz, now).is_some()
-            || self.schedules.active(id, &tz, now + PREROLL_MS).is_some()
+        self.schedules.active(id, &tz, now).is_some() || self.schedules.active(id, &tz, now + PREROLL_MS).is_some()
     }
 
     /// Refuses a recorder whose full loop does not fit (only when the change asks for more space).
@@ -1563,18 +1288,12 @@ impl Manager {
         if !self.counts(c) {
             return Ok(());
         }
-        let Some(cap) = self.loops_capacity() else {
-            return Ok(());
-        };
+        let Some(cap) = self.loops_capacity() else { return Ok(()) };
         let (mut before, mut after, mut known) = (0u64, 0u64, false);
         for r in self.recs() {
             let o = r.config();
             let measured = r.status.lock().unwrap().measured;
-            let need = if self.counts(&o) {
-                self.need_of(&o, measured).unwrap_or(0)
-            } else {
-                0
-            };
+            let need = if self.counts(&o) { self.need_of(&o, measured).unwrap_or(0) } else { 0 };
             before += need;
             if o.id == c.id {
                 known = true;
@@ -1659,13 +1378,7 @@ impl Manager {
         if let Some(t) = task {
             let _ = t.await;
         }
-        let dirs: Vec<PathBuf> = self
-            .dirs
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|d| d.join(id))
-            .collect();
+        let dirs: Vec<PathBuf> = self.dirs.lock().unwrap().iter().map(|d| d.join(id)).collect();
         let _ = std::fs::remove_file(self.data_dir.join("cookies").join(format!("{id}.txt")));
         let _ = std::fs::remove_file(epg::path(&self.data_dir, id));
         let _ = std::fs::remove_file(epg::found_path(&self.data_dir, id));
@@ -1678,10 +1391,7 @@ impl Manager {
                 match std::fs::remove_dir_all(&dir) {
                     Ok(()) => tracing::info!("{name}: its loop was deleted ({})", dir.display()),
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(e) => tracing::error!(
-                        "{name}: its loop could not be deleted ({}): {e}",
-                        dir.display()
-                    ),
+                    Err(e) => tracing::error!("{name}: its loop could not be deleted ({}): {e}", dir.display()),
                 }
             }
         })
@@ -1705,14 +1415,8 @@ impl Manager {
     }
 
     fn list_changed(&self) {
-        self.events.send(
-            Audience::Admins,
-            json!({"type": "recorders", "recorders": self.list_json(true)}),
-        );
-        self.events.send(
-            Audience::NotAdmins,
-            json!({"type": "recorders", "recorders": self.list_json(false)}),
-        );
+        self.events.send(Audience::Admins, json!({"type": "recorders", "recorders": self.list_json(true)}));
+        self.events.send(Audience::NotAdmins, json!({"type": "recorders", "recorders": self.list_json(false)}));
     }
 
     /// The sources, for an admin; for the others, their addresses without what may be secret
@@ -1738,23 +1442,14 @@ impl Manager {
     }
 
     pub fn status_json(&self) -> Value {
-        Value::Array(
-            self.recs()
-                .iter()
-                .map(|r| serde_json::to_value(&*r.status.lock().unwrap()).unwrap_or_default())
-                .collect(),
-        )
+        Value::Array(self.recs().iter().map(|r| serde_json::to_value(&*r.status.lock().unwrap()).unwrap_or_default()).collect())
     }
 
     /// Removes what is older than the loop (except pinned segments); a test pattern keeps only
     /// what the Streamer's player needs.
     pub fn trim(&self, rec: &Rec) {
         let c = rec.config();
-        let keep = if c.protocol == Protocol::Pattern {
-            PATTERN_KEEP_MS
-        } else {
-            c.loop_hours as i64 * 3_600_000
-        };
+        let keep = if c.protocol == Protocol::Pattern { PATTERN_KEEP_MS } else { c.loop_hours as i64 * 3_600_000 };
         let cutoff = (now_ms() - keep) as f64;
         let kept = self.programmed(&rec.id);
         self.trim_before(rec, cutoff, &kept);
@@ -1767,8 +1462,7 @@ impl Manager {
         {
             let mut all = self.programmed.lock().unwrap();
             if all.remove(&rec.id).is_some() {
-                let _ =
-                    crate::paths::write_json(&self.data_dir.join("programmed.json"), &*all, false);
+                let _ = crate::paths::write_json(&self.data_dir.join("programmed.json"), &*all, false);
             }
         }
         self.trim_before(rec, f64::INFINITY, &[]);
@@ -1796,16 +1490,13 @@ impl Manager {
     pub fn programmed(&self, id: &str) -> Vec<(f64, f64)> {
         let days = self.limits.lock().unwrap().programmed_keep_days;
         let mut all = self.programmed.lock().unwrap();
-        let Some(spans) = all.get_mut(id) else {
-            return Vec::new();
-        };
+        let Some(spans) = all.get_mut(id) else { return Vec::new() };
         if days > 0 {
             let since = (now_ms() - days as i64 * 86_400_000) as f64;
             let before = spans.len();
             spans.retain(|&(_, b)| b >= since);
             if spans.len() != before {
-                let _ =
-                    crate::paths::write_json(&self.data_dir.join("programmed.json"), &*all, false);
+                let _ = crate::paths::write_json(&self.data_dir.join("programmed.json"), &*all, false);
                 return all.get(id).cloned().unwrap_or_default();
             }
         }
@@ -1821,37 +1512,19 @@ impl Manager {
         }
         let runs = rec.runs.read().unwrap();
         let segs: Vec<&index::Seg> = runs.iter().flat_map(|r| r.master.iter()).collect();
-        let bytes = segs
-            .iter()
-            .filter(|s| kept_in(&kept, s))
-            .map(|s| s.bytes)
-            .sum();
-        let count = kept
-            .iter()
-            .filter(|&&span| segs.iter().any(|s| kept_in(&[span], s)))
-            .count();
+        let bytes = segs.iter().filter(|s| kept_in(&kept, s)).map(|s| s.bytes).sum();
+        let count = kept.iter().filter(|&&span| segs.iter().any(|s| kept_in(&[span], s))).count();
         (bytes, count)
     }
 
     /// Removes the segments that end before `cutoff` (server time, ms), but those a programmed
     /// slot recorded (`kept`).
     fn trim_before(&self, rec: &Rec, cutoff: f64, kept: &[(f64, f64)]) {
-        let pins: Vec<Pin> = self
-            .pins
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|p| p.recorder == rec.id)
-            .cloned()
-            .collect();
+        let pins: Vec<Pin> = self.pins.lock().unwrap().iter().filter(|p| p.recorder == rec.id).cloned().collect();
         let mut doomed: Vec<PathBuf> = Vec::new();
         let mut runs = rec.runs.write().unwrap();
         for run in runs.iter_mut() {
-            let keep_from = pins
-                .iter()
-                .filter(|p| p.run == run.meta.id)
-                .map(|p| p.from)
-                .reduce(f64::min);
+            let keep_from = pins.iter().filter(|p| p.run == run.meta.id).map(|p| p.from).reduce(f64::min);
             let (live, n) = (run.live, run.master.len());
             let mut changed = false;
             for (i, s) in std::mem::take(&mut run.master).into_iter().enumerate() {
@@ -1882,11 +1555,7 @@ impl Manager {
         if !doomed.is_empty() {
             tokio::task::spawn_blocking(move || {
                 for p in doomed {
-                    let r = if p.is_dir() {
-                        std::fs::remove_dir_all(&p)
-                    } else {
-                        std::fs::remove_file(&p)
-                    };
+                    let r = if p.is_dir() { std::fs::remove_dir_all(&p) } else { std::fs::remove_file(&p) };
                     if let Err(e) = r {
                         if e.kind() != std::io::ErrorKind::NotFound {
                             tracing::warn!("{}: {e}", p.display());
@@ -1907,9 +1576,7 @@ impl Manager {
 
 /// The finished runs of a recorder's folder, oldest first.
 fn load_runs(dir: &Path) -> Vec<Run> {
-    let Ok(rd) = std::fs::read_dir(dir) else {
-        return Vec::new();
-    };
+    let Ok(rd) = std::fs::read_dir(dir) else { return Vec::new() };
     let mut runs: Vec<Run> = rd
         .flatten()
         .filter(|e| e.path().is_dir())
@@ -1953,46 +1620,24 @@ mod tests {
         run.live = false;
         for i in 0..10u32 {
             let t = i as f64 * 6.0;
-            run.master.push_back(Seg {
-                n: i,
-                t0: t,
-                t1: t + 6.0,
-                wall0: t * 1000.0,
-                bytes: 10,
-            });
+            run.master.push_back(Seg { n: i, t0: t, t1: t + 6.0, wall0: t * 1000.0, bytes: 10 });
         }
         for i in 0..30u32 {
             let t = i as f64 * 2.0;
-            run.video.segs.push_back(PSeg {
-                n: i,
-                t0: t,
-                t1: t + 2.0,
-                bytes: 1,
-            });
+            run.video.segs.push_back(PSeg { n: i, t0: t, t1: t + 2.0, bytes: 1 });
         }
         // A slot recorded 18 s to 30 s: its segments stay, the others go.
         let kept = [(18_000.0, 30_000.0)];
         run.master.retain(|s| kept_in(&kept, s));
-        assert_eq!(
-            run.master.iter().map(|s| s.n).collect::<Vec<_>>(),
-            vec![3, 4]
-        );
+        assert_eq!(run.master.iter().map(|s| s.n).collect::<Vec<_>>(), vec![3, 4]);
         let mut doomed = Vec::new();
         let freed = prune_proxies(&mut run, &mut doomed);
         // Its proxies stay (18 s to 30 s), the others go.
-        assert_eq!(
-            run.video.segs.iter().map(|p| p.n).collect::<Vec<_>>(),
-            vec![9, 10, 11, 12, 13, 14]
-        );
+        assert_eq!(run.video.segs.iter().map(|p| p.n).collect::<Vec<_>>(), vec![9, 10, 11, 12, 13, 14]);
         assert_eq!(freed, 24);
         // A live run keeps what is past its last segment.
         run.live = true;
-        run.video.segs.push_back(PSeg {
-            n: 40,
-            t0: 80.0,
-            t1: 82.0,
-            bytes: 1,
-        });
+        run.video.segs.push_back(PSeg { n: 40, t0: 80.0, t1: 82.0, bytes: 1 });
         prune_proxies(&mut run, &mut doomed);
         assert_eq!(run.video.segs.back().map(|p| p.n), Some(40));
     }
@@ -2000,15 +1645,9 @@ mod tests {
     #[test]
     fn system_reserves() {
         // The system disk: 5 %, 10 GB at least, a quarter at most.
-        assert_eq!(
-            system_reserve(Path::new("/"), 1_000_000_000_000),
-            50_000_000_000
-        );
+        assert_eq!(system_reserve(Path::new("/"), 1_000_000_000_000), 50_000_000_000);
         assert_eq!(system_reserve(Path::new("/"), 100_000_000_000), 10 << 30);
-        assert_eq!(
-            system_reserve(Path::new("/"), 16_000_000_000),
-            4_000_000_000
-        );
+        assert_eq!(system_reserve(Path::new("/"), 16_000_000_000), 4_000_000_000);
     }
 }
 
@@ -2026,11 +1665,7 @@ fn witness_lines(name: &str, seen: u64, net: udp_in::Seen, rtp: bool, damaged: u
             out.push(format!("{name}: RTP, as it arrives on the network card, in the last 10 minutes: {} datagrams never came, {} came twice, {} packets marked in error by the source: the source or the network, not this server", net.missing, net.twice, net.marked));
         }
     } else if net.missing + net.twice + net.marked > 0 {
-        let moments = if net.events > 0 {
-            format!(" (in {} moments, up to {} at once)", net.events, net.worst)
-        } else {
-            String::new()
-        };
+        let moments = if net.events > 0 { format!(" (in {} moments, up to {} at once)", net.events, net.worst) } else { String::new() };
         out.push(format!("{name}: as it arrives on the network card, in the last 10 minutes: {} packets missing{moments}, {} sent twice, {} marked in error by the source: the source or the network, not this server", net.missing, net.twice, net.marked));
     }
     if out.is_empty() && damaged > 0 {
@@ -2056,23 +1691,15 @@ struct NicLoad {
 impl Manager {
     /// Each card's received bytes now: the rate since the last sample (`secs` ago).
     fn sample_nic_load(&self, secs: f64) {
-        let Ok(dir) = std::fs::read_dir("/sys/class/net") else {
-            return;
-        };
+        let Ok(dir) = std::fs::read_dir("/sys/class/net") else { return };
         let mut load = self.nic_load.lock().unwrap();
         for e in dir.flatten() {
             let path = e.path();
             if !path.join("device").exists() {
                 continue;
             }
-            let read = |k: &str| {
-                std::fs::read_to_string(path.join(k))
-                    .ok()
-                    .and_then(|v| v.trim().parse::<i64>().ok())
-            };
-            let Some(bytes) = read("statistics/rx_bytes") else {
-                continue;
-            };
+            let read = |k: &str| std::fs::read_to_string(path.join(k)).ok().and_then(|v| v.trim().parse::<i64>().ok());
+            let Some(bytes) = read("statistics/rx_bytes") else { continue };
             let card = e.file_name().to_string_lossy().into_owned();
             let l = load.entry(card).or_default();
             l.speed = read("speed").filter(|s| *s > 0).unwrap_or(0) as u64;
@@ -2092,28 +1719,15 @@ impl Manager {
 impl Manager {
     /// Each network card now: its name, what it receives (Mb/s) and its speed (Mb/s, 0: unknown).
     pub fn nics_now(&self) -> Vec<(String, f64, u64)> {
-        self.nic_load
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|(k, l)| (k.clone(), l.now_mbps, l.speed))
-            .collect()
+        self.nic_load.lock().unwrap().iter().map(|(k, l)| (k.clone(), l.now_mbps, l.speed)).collect()
     }
 }
 
 /// A card's load over ten minutes, and whether it came close to its speed.
 fn nic_load_line(card: &str, l: &NicLoad) -> String {
     let avg = l.sum_mbps / l.samples.max(1) as f64;
-    let speed = if l.speed > 0 {
-        format!(" ({} Mb/s)", l.speed)
-    } else {
-        String::new()
-    };
-    let near = if l.speed > 0 && l.peak_mbps >= l.speed as f64 * 0.7 {
-        ": close to its speed: what comes on top is lost before this server"
-    } else {
-        ""
-    };
+    let speed = if l.speed > 0 { format!(" ({} Mb/s)", l.speed) } else { String::new() };
+    let near = if l.speed > 0 && l.peak_mbps >= l.speed as f64 * 0.7 { ": close to its speed: what comes on top is lost before this server" } else { "" };
     format!("network card {card}{speed}: received in the last 10 minutes {avg:.0} Mb/s on average, up to {:.0} Mb/s over 2 s{near}", l.peak_mbps)
 }
 
@@ -2135,17 +1749,12 @@ fn udp_dropped() -> Option<u64> {
 fn nic_dropped() -> Option<u64> {
     let cards = nic_overflows_in(Path::new("/sys/class/net"))?;
     // And the kernel's queue behind them (its backlog full: /proc/net/softnet_stat, 2nd column).
-    let backlog = std::fs::read_to_string("/proc/net/softnet_stat")
-        .map(|t| softnet_dropped_in(&t))
-        .unwrap_or(0);
+    let backlog = std::fs::read_to_string("/proc/net/softnet_stat").map(|t| softnet_dropped_in(&t)).unwrap_or(0);
     Some(cards + backlog)
 }
 
 fn softnet_dropped_in(text: &str) -> u64 {
-    text.lines()
-        .filter_map(|l| l.split_whitespace().nth(1))
-        .filter_map(|x| u64::from_str_radix(x, 16).ok())
-        .sum()
+    text.lines().filter_map(|l| l.split_whitespace().nth(1)).filter_map(|x| u64::from_str_radix(x, 16).ok()).sum()
 }
 
 /// The ring overflows of the cards under `root` (those with a device: not the loopback, bridges, taps).
@@ -2157,10 +1766,7 @@ fn nic_overflows_in(root: &Path) -> Option<u64> {
             continue;
         }
         for k in ["rx_missed_errors", "rx_fifo_errors", "rx_over_errors"] {
-            sum += std::fs::read_to_string(dir.join("statistics").join(k))
-                .ok()
-                .and_then(|v| v.trim().parse::<u64>().ok())
-                .unwrap_or(0);
+            sum += std::fs::read_to_string(dir.join("statistics").join(k)).ok().and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(0);
         }
     }
     Some(sum)
@@ -2173,14 +1779,7 @@ fn nic_overflows_in(root: &Path) -> Option<u64> {
 fn glitch_lines(recs: &[(String, Vec<(i64, Glitch)>)], dropped: u64, nic: u64) -> Vec<String> {
     let shared = |i: usize| {
         let mine = &recs[i].1;
-        let common = mine
-            .iter()
-            .filter(|(t, _)| {
-                recs.iter()
-                    .enumerate()
-                    .any(|(j, (_, o))| j != i && o.iter().any(|(u, _)| (t - u).abs() <= 2000))
-            })
-            .count();
+        let common = mine.iter().filter(|(t, _)| recs.iter().enumerate().any(|(j, (_, o))| j != i && o.iter().any(|(u, _)| (t - u).abs() <= 2000))).count();
         common * 10 >= mine.len() * 6
     };
     let together: Vec<usize> = (0..recs.len()).filter(|&i| shared(i)).collect();
@@ -2190,10 +1789,7 @@ fn glitch_lines(recs: &[(String, Vec<(i64, Glitch)>)], dropped: u64, nic: u64) -
         (lost, e.len() - lost)
     };
     if together.len() >= 2 {
-        let names: Vec<String> = together
-            .iter()
-            .map(|&i| format!("{} ({})", recs[i].0, recs[i].1.len()))
-            .collect();
+        let names: Vec<String> = together.iter().map(|&i| format!("{} ({})", recs[i].0, recs[i].1.len())).collect();
         let why = if nic > 0 {
             "the network card of this server dropped packets: this server"
         } else if dropped > 0 {
@@ -2201,10 +1797,7 @@ fn glitch_lines(recs: &[(String, Vec<(i64, Glitch)>)], dropped: u64, nic: u64) -
         } else {
             "the stream arrives so: the source or the network, not this server"
         };
-        out.push(format!(
-            "reception problems at the same moments in the last 10 minutes on {}: {why}",
-            names.join(", ")
-        ));
+        out.push(format!("reception problems at the same moments in the last 10 minutes on {}: {why}", names.join(", ")));
     }
     for (i, (name, e)) in recs.iter().enumerate() {
         if together.len() >= 2 && together.contains(&i) {
@@ -2229,94 +1822,44 @@ mod glitch_tests {
     #[test]
     fn together_or_not() {
         let at = |ts: &[i64]| ts.iter().map(|t| (*t, Glitch::Damaged)).collect::<Vec<_>>();
-        let recs = vec![
-            ("TF1".to_string(), at(&[1000, 60_000, 120_500])),
-            ("TMC".to_string(), at(&[1500, 60_800])),
-            ("TFX".to_string(), at(&[120_000])),
-            ("France 2".to_string(), at(&[300_000])),
-        ];
+        let recs = vec![("TF1".to_string(), at(&[1000, 60_000, 120_500])), ("TMC".to_string(), at(&[1500, 60_800])), ("TFX".to_string(), at(&[120_000])), ("France 2".to_string(), at(&[300_000]))];
         let l = glitch_lines(&recs, 0, 0);
         assert_eq!(l.len(), 2, "{l:?}");
-        assert!(
-            l[0].contains("TF1 (3), TMC (2), TFX (1)") && l[0].contains("not this server"),
-            "{l:?}"
-        );
+        assert!(l[0].contains("TF1 (3), TMC (2), TFX (1)") && l[0].contains("not this server"), "{l:?}");
         assert!(l[1].starts_with("France 2:"), "{l:?}");
         let l = glitch_lines(&recs, 40, 0);
-        assert!(
-            l[0].contains("this server")
-                && !l[0].contains("not this server")
-                && l.last().unwrap().contains("dropped 40"),
-            "{l:?}"
-        );
+        assert!(l[0].contains("this server") && !l[0].contains("not this server") && l.last().unwrap().contains("dropped 40"), "{l:?}");
         assert!(glitch_lines(&[], 0, 0).is_empty());
         let l = glitch_lines(&recs, 0, 12);
-        assert!(
-            l[0].contains("network card of this server")
-                && l.iter().any(|x| x.contains("dropped 12 packets")),
-            "{l:?}"
-        );
+        assert!(l[0].contains("network card of this server") && l.iter().any(|x| x.contains("dropped 12 packets")), "{l:?}");
     }
 
     #[test]
     fn addresses_without_secrets() {
-        assert_eq!(
-            only_host("rtmp://live.example.com/app/secretkey"),
-            "rtmp://live.example.com"
-        );
-        assert_eq!(
-            only_host("https://u:p@cdn.example.com:8443/live.m3u8?token=x"),
-            "https://cdn.example.com:8443"
-        );
+        assert_eq!(only_host("rtmp://live.example.com/app/secretkey"), "rtmp://live.example.com");
+        assert_eq!(only_host("https://u:p@cdn.example.com:8443/live.m3u8?token=x"), "https://cdn.example.com:8443");
         assert_eq!(only_host("udp://@239.1.1.1:5000"), "udp://239.1.1.1:5000");
         assert_eq!(only_host("MACHINE (Caméra 1)"), "MACHINE (Caméra 1)");
     }
 
     #[test]
     fn nic_load() {
-        let l = NicLoad {
-            last: 1,
-            sum_mbps: 3000.0,
-            samples: 10,
-            peak_mbps: 960.0,
-            speed: 1000,
-            now_mbps: 0.0,
-        };
+        let l = NicLoad { last: 1, sum_mbps: 3000.0, samples: 10, peak_mbps: 960.0, speed: 1000, now_mbps: 0.0 };
         assert_eq!(nic_load_line("eno1", &l), "network card eno1 (1000 Mb/s): received in the last 10 minutes 300 Mb/s on average, up to 960 Mb/s over 2 s: close to its speed: what comes on top is lost before this server");
-        let quiet = NicLoad {
-            peak_mbps: 200.0,
-            ..l
-        };
+        let quiet = NicLoad { peak_mbps: 200.0, ..l };
         assert!(!nic_load_line("eno1", &quiet).contains("close"));
     }
 
     #[test]
     fn witness() {
-        let seen = |missing, twice, marked, reordered| udp_in::Seen {
-            missing,
-            twice,
-            marked,
-            reordered,
-            ..Default::default()
-        };
+        let seen = |missing, twice, marked, reordered| udp_in::Seen { missing, twice, marked, reordered, ..Default::default() };
         assert!(witness_lines("TF1", 1000, seen(0, 0, 0, 0), false, 0).is_empty());
         assert!(witness_lines("TF1", 1000, seen(0, 0, 0, 0), false, 4)[0].contains("arrives whole"));
-        assert!(witness_lines("TF1", 1000, seen(3, 1, 0, 0), false, 4)[0]
-            .contains("3 packets missing, 1 sent twice"));
-        let burst = udp_in::Seen {
-            missing: 479,
-            events: 61,
-            worst: 14,
-            ..Default::default()
-        };
-        assert!(witness_lines("TF1", 1000, burst, false, 40)[0]
-            .contains("479 packets missing (in 61 moments, up to 14 at once)"));
+        assert!(witness_lines("TF1", 1000, seen(3, 1, 0, 0), false, 4)[0].contains("3 packets missing, 1 sent twice"));
+        let burst = udp_in::Seen { missing: 479, events: 61, worst: 14, ..Default::default() };
+        assert!(witness_lines("TF1", 1000, burst, false, 40)[0].contains("479 packets missing (in 61 moments, up to 14 at once)"));
         let l = witness_lines("TF1", 1000, seen(2, 1, 0, 5), true, 2);
-        assert!(
-            l[0].contains("5 datagrams came out of order")
-                && l[1].contains("2 datagrams never came, 1 came twice"),
-            "{l:?}"
-        );
+        assert!(l[0].contains("5 datagrams came out of order") && l[1].contains("2 datagrams never came, 1 came twice"), "{l:?}");
     }
 
     #[test]
@@ -2337,9 +1880,6 @@ mod glitch_tests {
         // The ignored frames ("dropped") and the cards without a device are not counted.
         assert_eq!(nic_overflows_in(&root), Some(5));
         let _ = std::fs::remove_dir_all(&root);
-        assert_eq!(
-            softnet_dropped_in("0001a2b3 00000010 00000000\n0001a2b3 00000002 00000001\n"),
-            18
-        );
+        assert_eq!(softnet_dropped_in("0001a2b3 00000010 00000000\n0001a2b3 00000002 00000001\n"), 18);
     }
 }

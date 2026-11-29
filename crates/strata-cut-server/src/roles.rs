@@ -16,42 +16,17 @@ pub static PERMS: [(&str, &str, &str, &str); 25] = [
     ("control.access", "Schedule", "", "Access"),
     ("control.rec.start", "Schedule", "", "Start a recording"),
     ("control.rec.stop", "Schedule", "", "Stop any recording"),
-    (
-        "control.rec.stop.own",
-        "Schedule",
-        "",
-        "Stop only their recordings",
-    ),
-    (
-        "control.slots.own",
-        "Schedule",
-        "",
-        "Program or change their recordings",
-    ),
-    (
-        "control.slots.all",
-        "Schedule",
-        "",
-        "Change or delete the others' recordings",
-    ),
+    ("control.rec.stop.own", "Schedule", "", "Stop only their recordings"),
+    ("control.slots.own", "Schedule", "", "Program or change their recordings"),
+    ("control.slots.all", "Schedule", "", "Change or delete the others' recordings"),
     ("cut.access", "Extraction", "", "Access"),
     ("cut.view", "Extraction", "", "Watch the recordings"),
     ("cut.make", "Extraction", "", "Make clips"),
     ("cut.send", "Extraction", "", "Send to the file servers"),
     ("stream.access", "Streamer", "", "Access"),
     ("stream.mixer", "Streamer", "", "Control the mixer"),
-    (
-        "stream.run.own",
-        "Streamer",
-        "",
-        "Start and stop their streams",
-    ),
-    (
-        "stream.run.all",
-        "Streamer",
-        "",
-        "Start and stop the others' streams",
-    ),
+    ("stream.run.own", "Streamer", "", "Start and stop their streams"),
+    ("stream.run.all", "Streamer", "", "Start and stop the others' streams"),
     ("clips.access", "Clips", "", "Access"),
     ("clips.own.view", "Clips", "Theirs", "See"),
     ("clips.own.download", "Clips", "Theirs", "Download"),
@@ -90,10 +65,7 @@ pub fn upgrade(p: &str) -> &'static [&'static str] {
 
 /// Rights of any version as today's, in their order, without repeats.
 pub fn upgraded(list: &[String]) -> Vec<String> {
-    let mut out: Vec<String> = list
-        .iter()
-        .flat_map(|p| upgrade(p).iter().map(|s| s.to_string()))
-        .collect();
+    let mut out: Vec<String> = list.iter().flat_map(|p| upgrade(p).iter().map(|s| s.to_string())).collect();
     let order: Vec<&str> = PERMS.iter().map(|p| p.0).collect();
     out.sort_by_key(|p| order.iter().position(|k| k == p));
     out.dedup();
@@ -112,9 +84,7 @@ pub fn routes() -> Router<Shared> {
 /// The rights there are (the Autorisations page; each group's are in `/api/groups`).
 async fn catalogue(CurrentUser(me): CurrentUser) -> ApiResult<Json<Value>> {
     require(me.is_admin())?;
-    Ok(Json(
-        json!({ "perms": PERMS.iter().map(|(key, part, sub, label)| json!({"key": key, "part": part, "sub": sub, "label": label})).collect::<Vec<_>>() }),
-    ))
+    Ok(Json(json!({ "perms": PERMS.iter().map(|(key, part, sub, label)| json!({"key": key, "part": part, "sub": sub, "label": label})).collect::<Vec<_>>() })))
 }
 
 #[cfg(test)]
@@ -123,14 +93,7 @@ mod tests {
 
     #[test]
     fn upgrades() {
-        assert_eq!(
-            upgraded(&[
-                "stream.pilot".into(),
-                "stream.program".into(),
-                "cut.make".into()
-            ]),
-            vec!["cut.make", "stream.mixer"]
-        );
+        assert_eq!(upgraded(&["stream.pilot".into(), "stream.program".into(), "cut.make".into()]), vec!["cut.make", "stream.mixer"]);
         assert!(upgraded(&["nonsense".into()]).is_empty());
     }
 }

@@ -7,11 +7,7 @@ pub fn user_data_dir() -> PathBuf {
 }
 
 /// Writes JSON atomically (`.tmp` then rename); `private` = 0600.
-pub fn write_json<T: serde::Serialize + ?Sized>(
-    path: &Path,
-    value: &T,
-    private: bool,
-) -> std::io::Result<()> {
+pub fn write_json<T: serde::Serialize + ?Sized>(path: &Path, value: &T, private: bool) -> std::io::Result<()> {
     let data = serde_json::to_vec_pretty(value).map_err(std::io::Error::other)?;
     write_atomic(path, &data, private)
 }

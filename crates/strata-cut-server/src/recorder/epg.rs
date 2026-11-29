@@ -79,14 +79,7 @@ impl Sections {
         while self.buf.len() >= i + 3 {
             let table = self.buf[i];
             // Not the start of a section (stuffing, or lost alignment): one byte further.
-            if table == 0xFF
-                || table < 0x4E
-                    && table != 0x42
-                    && table != 0x46
-                    && table != 0x70
-                    && table != 0x73
-                    && table != 0xFC
-            {
+            if table == 0xFF || table < 0x4E && table != 0x42 && table != 0x46 && table != 0x70 && table != 0x73 && table != 0xFC {
                 i += 1;
                 continue;
             }
@@ -143,9 +136,7 @@ pub fn parse_eit(s: &[u8]) -> Option<(u16, bool, Vec<Event>)> {
                     if 4 + nl < body.len() {
                         name = dvb_text(&body[4..4 + nl]);
                         let tl = body[4 + nl] as usize;
-                        text = dvb_text(
-                            &body[(5 + nl).min(body.len())..(5 + nl + tl).min(body.len())],
-                        );
+                        text = dvb_text(&body[(5 + nl).min(body.len())..(5 + nl + tl).min(body.len())]);
                     } else {
                         name = dvb_text(&body[4..(4 + nl).min(body.len())]);
                     }
@@ -156,9 +147,7 @@ pub fn parse_eit(s: &[u8]) -> Option<(u16, bool, Vec<Event>)> {
                     let k = 5 + items;
                     if k < body.len() {
                         let tl = body[k] as usize;
-                        ext.push_str(&dvb_text(
-                            &body[(k + 1).min(body.len())..(k + 1 + tl).min(body.len())],
-                        ));
+                        ext.push_str(&dvb_text(&body[(k + 1).min(body.len())..(k + 1 + tl).min(body.len())]));
                     }
                 }
                 _ => {}
@@ -171,13 +160,7 @@ pub fn parse_eit(s: &[u8]) -> Option<(u16, bool, Vec<Event>)> {
         if let (Some(start), Some(dur)) = (start, dur) {
             let name = name.trim().to_string();
             if !name.is_empty() && dur > 0 {
-                events.push(Event {
-                    id,
-                    start,
-                    end: start + dur as f64 * 1000.0,
-                    name,
-                    text: text.trim().chars().take(600).collect(),
-                });
+                events.push(Event { id, start, end: start + dur as f64 * 1000.0, name, text: text.trim().chars().take(600).collect() });
             }
         }
         i = d0 + dlen;
@@ -210,11 +193,7 @@ fn crc32(data: &[u8]) -> u32 {
     for &b in data {
         crc ^= (b as u32) << 24;
         for _ in 0..8 {
-            crc = if crc & 0x8000_0000 != 0 {
-                (crc << 1) ^ 0x04C1_1DB7
-            } else {
-                crc << 1
-            };
+            crc = if crc & 0x8000_0000 != 0 { (crc << 1) ^ 0x04C1_1DB7 } else { crc << 1 };
         }
     }
     crc
@@ -222,9 +201,7 @@ fn crc32(data: &[u8]) -> u32 {
 
 /// A DVB string (EN 300 468 annex A) as text.
 pub fn dvb_text(b: &[u8]) -> String {
-    let Some(&first) = b.first() else {
-        return String::new();
-    };
+    let Some(&first) = b.first() else { return String::new() };
     let (body, enc) = match first {
         0x15 => (&b[1..], Enc::Utf8),
         0x11 => (&b[1..], Enc::Ucs2),
@@ -233,37 +210,18 @@ pub fn dvb_text(b: &[u8]) -> String {
         0x00..=0x1F => (&b[1..], Enc::Latin),
         // No table given: ISO 6937 says the norm (accent before its letter), but many
         // channels send Latin-1: 6937 only when an accent byte comes before a letter.
-        _ if b
-            .windows(2)
-            .any(|w| (0xC1..=0xCF).contains(&w[0]) && w[1].is_ascii_alphabetic()) =>
-        {
-            (b, Enc::Iso6937)
-        }
+        _ if b.windows(2).any(|w| (0xC1..=0xCF).contains(&w[0]) && w[1].is_ascii_alphabetic()) => (b, Enc::Iso6937),
         _ if b.iter().any(|&c| c >= 0xA0) => (b, Enc::Latin),
         _ => (b, Enc::Iso6937),
     };
     let raw = match enc {
         Enc::Utf8 => String::from_utf8_lossy(body).into_owned(),
-        Enc::Ucs2 => body
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .filter_map(|c| char::from_u32(u16::from_be_bytes(*c) as u32))
-            .collect(),
+        Enc::Ucs2 => body.as_chunks::<2>().0.iter().filter_map(|c| char::from_u32(u16::from_be_bytes(*c) as u32)).collect(),
         Enc::Latin => body.iter().map(|&c| c as char).collect(),
         Enc::Iso6937 => iso6937(body),
     };
     // Control codes: emphasis on/off (0x86/0x87) dropped, line break (0x8A) as a space.
-    raw.chars()
-        .filter_map(|c| match c as u32 {
-            0x8A => Some(' '),
-            0x80..=0x9F => None,
-            _ => Some(c),
-        })
-        .collect::<String>()
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
+    raw.chars().filter_map(|c| match c as u32 { 0x8A => Some(' '), 0x80..=0x9F => None, _ => Some(c) }).collect::<String>().split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 enum Enc {
@@ -319,45 +277,14 @@ fn iso6937(b: &[u8]) -> String {
 /// A letter and its accent as one character when it exists (é, è, ê, à, ç…).
 fn compose(base: char, mark: char) -> String {
     const TABLE: &[(char, char, char)] = &[
-        ('a', '\u{300}', 'à'),
-        ('e', '\u{300}', 'è'),
-        ('i', '\u{300}', 'ì'),
-        ('o', '\u{300}', 'ò'),
-        ('u', '\u{300}', 'ù'),
-        ('A', '\u{300}', 'À'),
-        ('E', '\u{300}', 'È'),
-        ('U', '\u{300}', 'Ù'),
-        ('a', '\u{301}', 'á'),
-        ('e', '\u{301}', 'é'),
-        ('i', '\u{301}', 'í'),
-        ('o', '\u{301}', 'ó'),
-        ('u', '\u{301}', 'ú'),
-        ('E', '\u{301}', 'É'),
-        ('a', '\u{302}', 'â'),
-        ('e', '\u{302}', 'ê'),
-        ('i', '\u{302}', 'î'),
-        ('o', '\u{302}', 'ô'),
-        ('u', '\u{302}', 'û'),
-        ('A', '\u{302}', 'Â'),
-        ('E', '\u{302}', 'Ê'),
-        ('I', '\u{302}', 'Î'),
-        ('O', '\u{302}', 'Ô'),
-        ('U', '\u{302}', 'Û'),
-        ('a', '\u{308}', 'ä'),
-        ('e', '\u{308}', 'ë'),
-        ('i', '\u{308}', 'ï'),
-        ('o', '\u{308}', 'ö'),
-        ('u', '\u{308}', 'ü'),
-        ('y', '\u{308}', 'ÿ'),
-        ('E', '\u{308}', 'Ë'),
-        ('I', '\u{308}', 'Ï'),
-        ('O', '\u{308}', 'Ö'),
-        ('U', '\u{308}', 'Ü'),
-        ('c', '\u{327}', 'ç'),
-        ('C', '\u{327}', 'Ç'),
-        ('n', '\u{303}', 'ñ'),
-        ('N', '\u{303}', 'Ñ'),
-        ('a', '\u{30A}', 'å'),
+        ('a', '\u{300}', 'à'), ('e', '\u{300}', 'è'), ('i', '\u{300}', 'ì'), ('o', '\u{300}', 'ò'), ('u', '\u{300}', 'ù'),
+        ('A', '\u{300}', 'À'), ('E', '\u{300}', 'È'), ('U', '\u{300}', 'Ù'),
+        ('a', '\u{301}', 'á'), ('e', '\u{301}', 'é'), ('i', '\u{301}', 'í'), ('o', '\u{301}', 'ó'), ('u', '\u{301}', 'ú'), ('E', '\u{301}', 'É'),
+        ('a', '\u{302}', 'â'), ('e', '\u{302}', 'ê'), ('i', '\u{302}', 'î'), ('o', '\u{302}', 'ô'), ('u', '\u{302}', 'û'),
+        ('A', '\u{302}', 'Â'), ('E', '\u{302}', 'Ê'), ('I', '\u{302}', 'Î'), ('O', '\u{302}', 'Ô'), ('U', '\u{302}', 'Û'),
+        ('a', '\u{308}', 'ä'), ('e', '\u{308}', 'ë'), ('i', '\u{308}', 'ï'), ('o', '\u{308}', 'ö'), ('u', '\u{308}', 'ü'), ('y', '\u{308}', 'ÿ'),
+        ('E', '\u{308}', 'Ë'), ('I', '\u{308}', 'Ï'), ('O', '\u{308}', 'Ö'), ('U', '\u{308}', 'Ü'),
+        ('c', '\u{327}', 'ç'), ('C', '\u{327}', 'Ç'), ('n', '\u{303}', 'ñ'), ('N', '\u{303}', 'Ñ'), ('a', '\u{30A}', 'å'),
     ];
     if let Some(&(_, _, c)) = TABLE.iter().find(|(b, m, _)| *b == base && *m == mark) {
         return c.to_string();
@@ -377,29 +304,19 @@ pub struct Guide {
 
 impl Guide {
     pub fn load(path: &Path) -> Guide {
-        Guide {
-            events: crate::paths::read_json(path).unwrap_or_default(),
-            changed: false,
-        }
+        Guide { events: crate::paths::read_json(path).unwrap_or_default(), changed: false }
     }
 
     /// Adds the events of a section; an event that overlaps another one replaces it.
     pub fn add(&mut self, new: Vec<Event>) {
         for e in new {
-            if let Some(old) = self
-                .events
-                .iter()
-                .find(|o| o.id == e.id && o.start == e.start)
-            {
+            if let Some(old) = self.events.iter().find(|o| o.id == e.id && o.start == e.start) {
                 if *old == e {
                     continue;
                 }
             }
-            self.events.retain(|o| {
-                o.id == e.id && o.start == e.start || o.end <= e.start || o.start >= e.end
-            });
-            self.events
-                .retain(|o| !(o.id == e.id && o.start == e.start));
+            self.events.retain(|o| o.id == e.id && o.start == e.start || o.end <= e.start || o.start >= e.end);
+            self.events.retain(|o| !(o.id == e.id && o.start == e.start));
             self.events.push(e);
             self.changed = true;
         }
@@ -418,11 +335,7 @@ impl Guide {
     }
 
     pub fn between(&self, from: f64, to: f64) -> Vec<Event> {
-        self.events
-            .iter()
-            .filter(|e| e.end > from && e.start < to)
-            .cloned()
-            .collect()
+        self.events.iter().filter(|e| e.end > from && e.start < to).cloned().collect()
     }
 }
 
@@ -442,9 +355,7 @@ pub struct Decoder {
 
 impl Decoder {
     pub fn section(&mut self, s: &[u8]) -> Vec<Event> {
-        let Some((service, _pf, events)) = parse_eit(s) else {
-            return Vec::new();
-        };
+        let Some((service, _pf, events)) = parse_eit(s) else { return Vec::new() };
         let want = *self.service.get_or_insert(service);
         if service == want {
             events
@@ -460,16 +371,7 @@ pub mod tests {
 
     /// An EIT section with one event (for the tests and the test source).
     #[allow(clippy::too_many_arguments)]
-    pub fn section(
-        table: u8,
-        service: u16,
-        id: u16,
-        start_mjd: u16,
-        hms: [u8; 3],
-        dur: [u8; 3],
-        name: &[u8],
-        text: &[u8],
-    ) -> Vec<u8> {
+    pub fn section(table: u8, service: u16, id: u16, start_mjd: u16, hms: [u8; 3], dur: [u8; 3], name: &[u8], text: &[u8]) -> Vec<u8> {
         let mut desc = vec![0x4D, 0, b'f', b'r', b'e', name.len() as u8];
         desc.extend_from_slice(name);
         desc.push(text.len() as u8);
@@ -498,16 +400,7 @@ pub mod tests {
     #[test]
     fn eit() {
         // 2026-11-18 = MJD 61362; 20:45:00 for 1 h 30.
-        let s = section(
-            0x4E,
-            3,
-            77,
-            61362,
-            [0x20, 0x45, 0x00],
-            [0x01, 0x30, 0x00],
-            b"Le journal",
-            b"\x15Les infos de la soir\xc3\xa9e",
-        );
+        let s = section(0x4E, 3, 77, 61362, [0x20, 0x45, 0x00], [0x01, 0x30, 0x00], b"Le journal", b"\x15Les infos de la soir\xc3\xa9e");
         let (service, pf, ev) = parse_eit(&s).unwrap();
         assert_eq!((service, pf), (3, true));
         assert_eq!(ev.len(), 1);
@@ -539,39 +432,18 @@ pub mod tests {
 
     #[test]
     fn guide() {
-        let e = |id, s: f64, d: f64, n: &str| Event {
-            id,
-            start: s,
-            end: s + d,
-            name: n.into(),
-            text: String::new(),
-        };
+        let e = |id, s: f64, d: f64, n: &str| Event { id, start: s, end: s + d, name: n.into(), text: String::new() };
         let mut g = Guide::default();
         g.add(vec![e(1, 0.0, 100.0, "A"), e(2, 100.0, 100.0, "B")]);
         g.add(vec![e(1, 0.0, 100.0, "A")]);
         assert_eq!(g.events.len(), 2);
         // B moved: the old B is replaced, a new C overlapping it removes it.
         g.add(vec![e(3, 90.0, 50.0, "C")]);
-        assert_eq!(
-            g.events.iter().map(|x| x.name.as_str()).collect::<Vec<_>>(),
-            ["C"]
-        );
+        assert_eq!(g.events.iter().map(|x| x.name.as_str()).collect::<Vec<_>>(), ["C"]);
         let mut info = InfoReader::default();
-        for l in [
-            "Input #0, mpegts, from 'udp://x':",
-            "  Program 3 ",
-            "    Stream #0:0[0x100]: Video: h264",
-            "    Stream #0:1[0x101]: Audio: aac",
-            "  Stream #0:2[0x12]: Data: epg",
-        ] {
+        for l in ["Input #0, mpegts, from 'udp://x':", "  Program 3 ", "    Stream #0:0[0x100]: Video: h264", "    Stream #0:1[0x101]: Audio: aac", "  Stream #0:2[0x12]: Data: epg"] {
             info.line(l);
         }
-        assert_eq!(
-            info.found,
-            Found {
-                stream: Some("0:2".into()),
-                service: Some(3)
-            }
-        );
+        assert_eq!(info.found, Found { stream: Some("0:2".into()), service: Some(3) });
     }
 }

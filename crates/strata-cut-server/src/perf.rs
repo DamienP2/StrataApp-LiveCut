@@ -34,17 +34,9 @@ pub fn hostname() -> String {
 pub fn machine() -> Machine {
     let mut guard = SAMPLER.lock().unwrap_or_else(|p| p.into_inner());
     let s = guard.get_or_insert_with(|| {
-        let sys = System::new_with_specifics(
-            RefreshKind::nothing()
-                .with_cpu(CpuRefreshKind::everything())
-                .with_memory(MemoryRefreshKind::everything()),
-        );
+        let sys = System::new_with_specifics(RefreshKind::nothing().with_cpu(CpuRefreshKind::everything()).with_memory(MemoryRefreshKind::everything()));
         std::thread::sleep(sysinfo::MINIMUM_CPU_UPDATE_INTERVAL.max(Duration::from_millis(200)));
-        Sampler {
-            sys,
-            at: None,
-            last: Machine::default(),
-        }
+        Sampler { sys, at: None, last: Machine::default() }
     });
     if s.at.is_none_or(|at| at.elapsed() >= Duration::from_secs(1)) {
         s.sys.refresh_cpu_usage();
@@ -53,12 +45,7 @@ pub fn machine() -> Machine {
         s.last = Machine {
             cpu: (s.sys.global_cpu_usage() * 10.0).round() / 10.0,
             cores: s.sys.cpus().len(),
-            cpu_name: s
-                .sys
-                .cpus()
-                .first()
-                .map(|c| c.brand().trim().to_string())
-                .unwrap_or_default(),
+            cpu_name: s.sys.cpus().first().map(|c| c.brand().trim().to_string()).unwrap_or_default(),
             mem_used: s.sys.used_memory(),
             mem_total: s.sys.total_memory(),
             hostname: hostname(),

@@ -28,14 +28,7 @@ pub fn ytdlp(data_dir: &Path) -> String {
 
 /// The platform of a page, for the interface.
 pub fn platform(url: &str) -> &'static str {
-    let host = url
-        .split("://")
-        .nth(1)
-        .unwrap_or(url)
-        .split(['/', '?', '#'])
-        .next()
-        .unwrap_or("")
-        .to_ascii_lowercase();
+    let host = url.split("://").nth(1).unwrap_or(url).split(['/', '?', '#']).next().unwrap_or("").to_ascii_lowercase();
     let is = |d: &str| host == d || host.ends_with(&format!(".{d}"));
     if is("youtube.com") || is("youtu.be") {
         "youtube"
@@ -55,11 +48,7 @@ pub fn platform(url: &str) -> &'static str {
 /// Where FFmpeg reads the live from.
 pub enum Source {
     /// One URL (picture and sound), with the HTTP headers the platform wants.
-    Direct {
-        url: String,
-        user_agent: String,
-        headers: String,
-    },
+    Direct { url: String, user_agent: String, headers: String },
     /// Picture and sound apart: yt-dlp joins them and writes MPEG-TS on its output.
     Piped,
 }
@@ -77,9 +66,7 @@ pub fn configure(data_dir: &Path, y: &crate::config::Youtube) {
     let path = shared_cookies(data_dir);
     if y.cookies.trim().is_empty() {
         let _ = std::fs::remove_file(&path);
-    } else if std::fs::create_dir_all(data_dir.join("cookies")).is_ok()
-        && std::fs::write(&path, y.cookies.as_bytes()).is_ok()
-    {
+    } else if std::fs::create_dir_all(data_dir.join("cookies")).is_ok() && std::fs::write(&path, y.cookies.as_bytes()).is_ok() {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -110,15 +97,7 @@ fn cookies_file(data_dir: &Path, c: &RecorderConfig) -> Option<PathBuf> {
 
 /// The options common to every yt-dlp call for this recorder.
 fn common(data_dir: &Path, c: &RecorderConfig) -> Vec<String> {
-    let mut a: Vec<String> = [
-        "--no-warnings",
-        "--no-playlist",
-        "--no-progress",
-        "-f",
-        FORMAT,
-    ]
-    .map(String::from)
-    .to_vec();
+    let mut a: Vec<String> = ["--no-warnings", "--no-playlist", "--no-progress", "-f", FORMAT].map(String::from).to_vec();
     if let Some(f) = cookies_file(data_dir, c) {
         a.push("--cookies".into());
         a.push(f.to_string_lossy().into_owned());
@@ -132,38 +111,25 @@ fn common(data_dir: &Path, c: &RecorderConfig) -> Vec<String> {
 }
 
 fn on_path(prog: &str) -> bool {
-    std::env::var_os("PATH")
-        .is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(prog).is_file()))
+    std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(prog).is_file()))
 }
 
 /// Reads the page: live or not, and where its stream is. Err = a reason for the interface.
 pub async fn resolve(data_dir: &Path, c: &RecorderConfig) -> Result<Source, String> {
     let prog = ytdlp(data_dir);
     let mut cmd = Command::new(&prog);
-    cmd.args(common(data_dir, c))
-        .arg("-J")
-        .arg("--")
-        .arg(&c.url)
-        .stdin(Stdio::null())
-        .kill_on_drop(true);
+    cmd.args(common(data_dir, c)).arg("-J").arg("--").arg(&c.url).stdin(Stdio::null()).kill_on_drop(true);
     let out = match tokio::time::timeout(Duration::from_secs(90), cmd.output()).await {
         Err(_) => return Err("web: the page does not answer".into()),
-        Ok(Err(e)) if e.kind() == std::io::ErrorKind::NotFound => {
-            return Err("web: yt-dlp is not installed (run the install script again)".into())
-        }
+        Ok(Err(e)) if e.kind() == std::io::ErrorKind::NotFound => return Err("web: yt-dlp is not installed (run the install script again)".into()),
         Ok(Err(e)) => return Err(format!("web: cannot start {prog}: {e}")),
         Ok(Ok(o)) => o,
     };
     if !out.status.success() {
         let r = reason(&String::from_utf8_lossy(&out.stderr));
-        return Err(if r == BOT && !c.cookies.trim().is_empty() {
-            BOT_COOKIES.into()
-        } else {
-            r
-        });
+        return Err(if r == BOT && !c.cookies.trim().is_empty() { BOT_COOKIES.into() } else { r });
     }
-    let v: Value = serde_json::from_slice(&out.stdout)
-        .map_err(|_| "web: unexpected answer from yt-dlp".to_string())?;
+    let v: Value = serde_json::from_slice(&out.stdout).map_err(|_| "web: unexpected answer from yt-dlp".to_string())?;
     source(&v)
 }
 
@@ -177,15 +143,10 @@ pub fn source(v: &Value) -> Result<Source, String> {
         None if v["is_live"].as_bool() == Some(true) => {}
         _ => return Err("web: this page is not a live".into()),
     }
-    if v["requested_formats"]
-        .as_array()
-        .is_some_and(|f| f.len() > 1)
-    {
+    if v["requested_formats"].as_array().is_some_and(|f| f.len() > 1) {
         return Ok(Source::Piped);
     }
-    let Some(url) = v["url"].as_str().filter(|u| u.starts_with("http")) else {
-        return Ok(Source::Piped);
-    };
+    let Some(url) = v["url"].as_str().filter(|u| u.starts_with("http")) else { return Ok(Source::Piped) };
     let mut user_agent = String::new();
     let mut headers = String::new();
     if let Some(h) = v["http_headers"].as_object() {
@@ -198,21 +159,13 @@ pub fn source(v: &Value) -> Result<Source, String> {
             }
         }
     }
-    Ok(Source::Direct {
-        url: url.to_string(),
-        user_agent,
-        headers,
-    })
+    Ok(Source::Direct { url: url.to_string(), user_agent, headers })
 }
 
 /// FFmpeg's input options for a live read straight from its URL.
 pub fn input_args(s: &Source) -> Vec<String> {
     match s {
-        Source::Direct {
-            url,
-            user_agent,
-            headers,
-        } => {
+        Source::Direct { url, user_agent, headers } => {
             let mut a: Vec<String> = vec!["-rw_timeout".into(), "20000000".into()];
             if !user_agent.is_empty() {
                 a.extend(["-user_agent".into(), user_agent.clone()]);
@@ -237,11 +190,7 @@ fn youtube_args(y: Option<&crate::config::Youtube>) -> Vec<String> {
     }
     if !y.po_token.is_empty() {
         // A token made by a page of the web client: given for its streams.
-        let token = if y.po_token.contains('+') {
-            y.po_token.clone()
-        } else {
-            format!("web.gvs+{}", y.po_token)
-        };
+        let token = if y.po_token.contains('+') { y.po_token.clone() } else { format!("web.gvs+{}", y.po_token) };
         extra.push(format!("po_token={token}"));
     }
     if !y.visitor_data.is_empty() {
@@ -249,10 +198,7 @@ fn youtube_args(y: Option<&crate::config::Youtube>) -> Vec<String> {
     }
     let mut a = Vec::new();
     if !extra.is_empty() {
-        a.extend([
-            "--extractor-args".to_string(),
-            format!("youtube:{}", extra.join(";")),
-        ]);
+        a.extend(["--extractor-args".to_string(), format!("youtube:{}", extra.join(";"))]);
     }
     if !y.proxy.is_empty() {
         a.extend(["--proxy".to_string(), y.proxy.clone()]);
@@ -263,83 +209,43 @@ fn youtube_args(y: Option<&crate::config::Youtube>) -> Vec<String> {
 /// yt-dlp writing the live (picture and sound joined) as MPEG-TS on its output.
 pub fn pipe_command(data_dir: &Path, c: &RecorderConfig) -> Command {
     let mut cmd = Command::new(ytdlp(data_dir));
-    cmd.args(common(data_dir, c))
-        .args(["--quiet", "--no-part", "--hls-use-mpegts", "-o", "-", "--"])
-        .arg(&c.url);
-    cmd.stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
+    cmd.args(common(data_dir, c)).args(["--quiet", "--no-part", "--hls-use-mpegts", "-o", "-", "--"]).arg(&c.url);
+    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
     cmd
 }
 
 /// YouTube wants to check that this server is not a bot: it takes a signed-in account's cookies.
 pub const BOT: &str = "web: youtube asks to check this server is not a bot (give it a youtube account's cookies: Système › YouTube)";
 /// The same with cookies given: YouTube no longer takes them.
-pub const BOT_COOKIES: &str =
-    "web: youtube refuses these cookies (export them again, from a private window)";
+pub const BOT_COOKIES: &str = "web: youtube refuses these cookies (export them again, from a private window)";
 
 /// yt-dlp's error in a few words for the interface.
 pub fn reason(stderr: &str) -> String {
-    let line = stderr
-        .lines()
-        .rev()
-        .find(|l| l.contains("ERROR"))
-        .or_else(|| stderr.lines().rev().find(|l| !l.trim().is_empty()))
-        .unwrap_or("")
-        .trim();
+    let line = stderr.lines().rev().find(|l| l.contains("ERROR")).or_else(|| stderr.lines().rev().find(|l| !l.trim().is_empty())).unwrap_or("").trim();
     let low = line.to_ascii_lowercase();
     let r = if low.contains("not a bot") {
         // YouTube checks the server's address (often for servers and virtual machines).
         BOT
-    } else if low.contains("will begin")
-        || low.contains("premieres")
-        || low.contains("upcoming")
-        || low.contains("scheduled")
-    {
+    } else if low.contains("will begin") || low.contains("premieres") || low.contains("upcoming") || low.contains("scheduled") {
         "web: the live has not started"
-    } else if low.contains("not currently live")
-        || low.contains("is not live")
-        || low.contains("no live")
-        || low.contains("not live")
-    {
+    } else if low.contains("not currently live") || low.contains("is not live") || low.contains("no live") || low.contains("not live") {
         "web: this page is not a live"
-    } else if low.contains("sign in")
-        || low.contains("log in")
-        || low.contains("login")
-        || low.contains("logged-in")
-        || low.contains("cookies")
-        || low.contains("age-restricted")
-    {
+    } else if low.contains("sign in") || low.contains("log in") || low.contains("login") || low.contains("logged-in") || low.contains("cookies") || low.contains("age-restricted") {
         "web: this page needs a signed-in account (cookies)"
-    } else if low.contains("private")
-        || low.contains("unavailable")
-        || low.contains("removed")
-        || low.contains("does not exist")
-        || low.contains("404")
-    {
+    } else if low.contains("private") || low.contains("unavailable") || low.contains("removed") || low.contains("does not exist") || low.contains("404") {
         "web: this live is unavailable or private"
     } else if low.contains("unsupported url") {
         "web: this address is not supported"
-    } else if low.contains("429")
-        || low.contains("rate-limit")
-        || low.contains("rate limit")
-        || low.contains("too many requests")
-    {
+    } else if low.contains("429") || low.contains("rate-limit") || low.contains("rate limit") || low.contains("too many requests") {
         "web: the platform limits this server (too many requests)"
-    } else if low.contains("javascript") || low.contains("js runtime") || low.contains("challenge")
-    {
+    } else if low.contains("javascript") || low.contains("js runtime") || low.contains("challenge") {
         "web: yt-dlp needs a javascript runtime (run the install script again)"
     } else {
         let msg = line.trim_start_matches("ERROR:").trim();
         // "[youtube] abc: message" → "message"
         let msg = msg.split_once("]").map(|(_, m)| m.trim()).unwrap_or(msg);
         let msg = msg.split_once(": ").map(|(_, m)| m).unwrap_or(msg);
-        return if msg.is_empty() {
-            "web: the live cannot be read".into()
-        } else {
-            format!("web: {}", msg.chars().take(160).collect::<String>())
-        };
+        return if msg.is_empty() { "web: the live cannot be read".into() } else { format!("web: {}", msg.chars().take(160).collect::<String>()) };
     };
     r.into()
 }
@@ -350,17 +256,11 @@ pub fn keep_updated(data_dir: PathBuf) {
         loop {
             let own = data_dir.join("bin/yt-dlp");
             if own.is_file() {
-                let run = Command::new(&own)
-                    .args(["-U", "--no-warnings"])
-                    .stdin(Stdio::null())
-                    .kill_on_drop(true)
-                    .output();
+                let run = Command::new(&own).args(["-U", "--no-warnings"]).stdin(Stdio::null()).kill_on_drop(true).output();
                 match tokio::time::timeout(Duration::from_secs(300), run).await {
                     Ok(Ok(o)) => {
                         let text = String::from_utf8_lossy(&o.stdout);
-                        if let Some(l) = text.lines().rev().find(|l| {
-                            l.contains("Updated") || l.contains("up to date") || l.contains("ERROR")
-                        }) {
+                        if let Some(l) = text.lines().rev().find(|l| l.contains("Updated") || l.contains("up to date") || l.contains("ERROR")) {
                             tracing::info!("yt-dlp: {}", l.trim());
                         }
                     }
@@ -379,22 +279,8 @@ mod tests {
     #[test]
     fn youtube_settings() {
         assert!(youtube_args(None).is_empty());
-        let y = crate::config::Youtube {
-            client: "tv".into(),
-            po_token: "ABC".into(),
-            visitor_data: "V1".into(),
-            proxy: "socks5://10.0.0.1:1080".into(),
-            ..Default::default()
-        };
-        assert_eq!(
-            youtube_args(Some(&y)),
-            [
-                "--extractor-args",
-                "youtube:player_client=tv;po_token=web.gvs+ABC;visitor_data=V1",
-                "--proxy",
-                "socks5://10.0.0.1:1080"
-            ]
-        );
+        let y = crate::config::Youtube { client: "tv".into(), po_token: "ABC".into(), visitor_data: "V1".into(), proxy: "socks5://10.0.0.1:1080".into(), ..Default::default() };
+        assert_eq!(youtube_args(Some(&y)), ["--extractor-args", "youtube:player_client=tv;po_token=web.gvs+ABC;visitor_data=V1", "--proxy", "socks5://10.0.0.1:1080"]);
         assert!(youtube_args(Some(&crate::config::Youtube::default())).is_empty());
     }
     use serde_json::json;
@@ -404,10 +290,7 @@ mod tests {
         assert_eq!(platform("https://www.youtube.com/watch?v=abc"), "youtube");
         assert_eq!(platform("https://youtu.be/abc"), "youtube");
         assert_eq!(platform("https://m.facebook.com/page/videos/1"), "facebook");
-        assert_eq!(
-            platform("https://www.instagram.com/someone/live/"),
-            "instagram"
-        );
+        assert_eq!(platform("https://www.instagram.com/someone/live/"), "instagram");
         assert_eq!(platform("https://x.com/i/broadcasts/1"), "x");
         assert_eq!(platform("https://twitter.com/i/broadcasts/1"), "x");
         assert_eq!(platform("https://www.linkedin.com/events/123/"), "linkedin");
@@ -418,55 +301,27 @@ mod tests {
     fn sources() {
         let live = json!({"live_status": "is_live", "url": "https://h/master.m3u8", "http_headers": {"User-Agent": "UA", "Referer": "https://r/"}});
         match source(&live) {
-            Ok(Source::Direct {
-                url,
-                user_agent,
-                headers,
-            }) => {
+            Ok(Source::Direct { url, user_agent, headers }) => {
                 assert_eq!(url, "https://h/master.m3u8");
                 assert_eq!(user_agent, "UA");
                 assert_eq!(headers, "Referer: https://r/\r\n");
             }
             _ => panic!("direct expected"),
         }
-        let apart =
-            json!({"live_status": "is_live", "requested_formats": [{"url": "a"}, {"url": "b"}]});
+        let apart = json!({"live_status": "is_live", "requested_formats": [{"url": "a"}, {"url": "b"}]});
         assert!(matches!(source(&apart), Ok(Source::Piped)));
-        assert_eq!(
-            source(&json!({"live_status": "is_upcoming"}))
-                .err()
-                .unwrap(),
-            "web: the live has not started"
-        );
-        assert_eq!(
-            source(&json!({"live_status": "was_live"})).err().unwrap(),
-            "web: the live is over"
-        );
-        assert_eq!(
-            source(&json!({"live_status": "not_live"})).err().unwrap(),
-            "web: this page is not a live"
-        );
+        assert_eq!(source(&json!({"live_status": "is_upcoming"})).err().unwrap(), "web: the live has not started");
+        assert_eq!(source(&json!({"live_status": "was_live"})).err().unwrap(), "web: the live is over");
+        assert_eq!(source(&json!({"live_status": "not_live"})).err().unwrap(), "web: this page is not a live");
     }
 
     #[test]
     fn reasons() {
-        assert_eq!(
-            reason("ERROR: [youtube] abc: This live event will begin in 2 hours."),
-            "web: the live has not started"
-        );
-        assert_eq!(
-            reason("ERROR: [youtube:tab] @chan: The channel is not currently live"),
-            "web: this page is not a live"
-        );
+        assert_eq!(reason("ERROR: [youtube] abc: This live event will begin in 2 hours."), "web: the live has not started");
+        assert_eq!(reason("ERROR: [youtube:tab] @chan: The channel is not currently live"), "web: this page is not a live");
         assert_eq!(reason("ERROR: [instagram] x: Requested content is not available, rate-limit reached or login required. Use --cookies"), "web: this page needs a signed-in account (cookies)");
-        assert_eq!(
-            reason("ERROR: Unsupported URL: https://example.com/"),
-            "web: this address is not supported"
-        );
+        assert_eq!(reason("ERROR: Unsupported URL: https://example.com/"), "web: this address is not supported");
         assert_eq!(reason("ERROR: [youtube] abc: Sign in to confirm you’re not a bot. Use --cookies-from-browser or --cookies for the authentication."), BOT);
-        assert_eq!(
-            reason("ERROR: [x] 1: Something odd happened"),
-            "web: Something odd happened"
-        );
+        assert_eq!(reason("ERROR: [x] 1: Something odd happened"), "web: Something odd happened");
     }
 }

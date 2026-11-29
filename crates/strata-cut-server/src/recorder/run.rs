@@ -53,23 +53,10 @@ pub async fn supervise(m: Arc<Manager>, rec: Arc<Rec>) {
             let now = now_ms();
             let tz = m.tz();
             if !m.wants(&rec.id, now) {
-                let next = if cfg.slots_off {
-                    None
-                } else {
-                    m.schedules.next(&rec.id, &tz, now)
-                };
-                rec.set_state(
-                    if next.is_some() {
-                        State::Waiting
-                    } else {
-                        State::Off
-                    },
-                    "",
-                );
+                let next = if cfg.slots_off { None } else { m.schedules.next(&rec.id, &tz, now) };
+                rec.set_state(if next.is_some() { State::Waiting } else { State::Off }, "");
                 rec.refresh_status();
-                let wait = next
-                    .map(|(_, a, _)| (a - super::PREROLL_MS - now).clamp(0, 30_000))
-                    .unwrap_or(30_000);
+                let wait = next.map(|(_, a, _)| (a - super::PREROLL_MS - now).clamp(0, 30_000)).unwrap_or(30_000);
                 tokio::select! {
                     _ = tokio::time::sleep(Duration::from_millis(wait as u64)) => {}
                     r = cfg_rx.changed() => { if r.is_ok() { rec.no_audio.store(false, Ordering::Relaxed); } }
@@ -80,23 +67,10 @@ pub async fn supervise(m: Arc<Manager>, rec: Arc<Rec>) {
                 continue;
             }
             if matches!(rec.state(), State::Off | State::Waiting) {
-                let slot = m
-                    .schedules
-                    .active(&rec.id, &tz, now)
-                    .or_else(|| m.schedules.active(&rec.id, &tz, now + super::PREROLL_MS));
+                let slot = m.schedules.active(&rec.id, &tz, now).or_else(|| m.schedules.active(&rec.id, &tz, now + super::PREROLL_MS));
                 if let Some((slot, a, b)) = slot {
-                    let hm = |ms: i64| {
-                        jiff::Timestamp::from_millisecond(ms)
-                            .map(|t| t.to_zoned(tz.clone()).strftime("%H:%M").to_string())
-                            .unwrap_or_default()
-                    };
-                    tracing::info!(
-                        "{}: programmed slot \"{}\" {}–{}: recording starts",
-                        cfg.name,
-                        slot.name,
-                        hm(a),
-                        hm(b)
-                    );
+                    let hm = |ms: i64| jiff::Timestamp::from_millisecond(ms).map(|t| t.to_zoned(tz.clone()).strftime("%H:%M").to_string()).unwrap_or_default();
+                    tracing::info!("{}: programmed slot \"{}\" {}–{}: recording starts", cfg.name, slot.name, hm(a), hm(b));
                 }
             }
         }
@@ -166,9 +140,7 @@ pub async fn supervise(m: Arc<Manager>, rec: Arc<Rec>) {
                 let wait = if cfg.protocol == Protocol::Web && bot {
                     Duration::from_secs(600)
                 } else if cfg.protocol == Protocol::Web && !had_data {
-                    Duration::from_secs(
-                        15 * (1u64 << failures.clamp(1, 3).saturating_sub(1)).min(4),
-                    )
+                    Duration::from_secs(15 * (1u64 << failures.clamp(1, 3).saturating_sub(1)).min(4))
                 } else {
                     Duration::from_secs((1 + failures.min(5) * 2) as u64)
                 };
@@ -187,14 +159,7 @@ pub async fn supervise(m: Arc<Manager>, rec: Arc<Rec>) {
 /// Two settings that record the same way (only the name, the loop length or when it records
 /// differ: a recording under way goes on, and stops at the end of its slot if it must).
 fn same_source(a: &RecorderConfig, b: &RecorderConfig) -> bool {
-    let strip = |c: &RecorderConfig| RecorderConfig {
-        name: String::new(),
-        loop_hours: 0,
-        bitrate: 0.0,
-        enabled: false,
-        slots_off: false,
-        ..c.clone()
-    };
+    let strip = |c: &RecorderConfig| RecorderConfig { name: String::new(), loop_hours: 0, bitrate: 0.0, enabled: false, slots_off: false, ..c.clone() };
     strip(a) == strip(b)
 }
 
@@ -208,13 +173,7 @@ pub(crate) fn best_line(lines: &[String]) -> String {
         // A warning about the system's network buffers, not the reason it stopped.
         l.contains("attempted to set receive buffer")
     };
-    lines
-        .iter()
-        .rev()
-        .find(|l| !generic(l))
-        .or_else(|| lines.iter().rev().find(|l| !l.trim().is_empty()))
-        .cloned()
-        .unwrap_or_default()
+    lines.iter().rev().find(|l| !generic(l)).or_else(|| lines.iter().rev().find(|l| !l.trim().is_empty())).cloned().unwrap_or_default()
 }
 
 /// What a failing reading of the Core's relay means.
@@ -283,9 +242,7 @@ pub(crate) fn redact(text: &str, cfg: &RecorderConfig) -> String {
     while let Some(i) = rest.find("passphrase=") {
         let (head, tail) = rest.split_at(i + "passphrase=".len());
         out.push_str(head);
-        let end = tail
-            .find(|c: char| c == '&' || c.is_whitespace())
-            .unwrap_or(tail.len());
+        let end = tail.find(|c: char| c == '&' || c.is_whitespace()).unwrap_or(tail.len());
         if end > 0 {
             out.push_str("••••");
         }
@@ -303,89 +260,33 @@ pub(crate) fn redact(text: &str, cfg: &RecorderConfig) -> String {
 /// `epg`: the guide's stream, written raw on FFmpeg's output.
 /// `program`: the only program read (HLS: the variant of the quality chosen, see `super::hls`).
 /// `empty`: the input's streams left out (sending nothing, FFmpeg cannot copy them).
-pub fn receiver_args(
-    input: Vec<String>,
-    run_dir: &Path,
-    describe: bool,
-    epg: Option<&str>,
-    preview_port: u16,
-    program: Option<usize>,
-    empty: &[u32],
-) -> Vec<String> {
+pub fn receiver_args(input: Vec<String>, run_dir: &Path, describe: bool, epg: Option<&str>, preview_port: u16, program: Option<usize>, empty: &[u32]) -> Vec<String> {
     let d = |p: &str| run_dir.join(p).to_string_lossy().into_owned();
     let level = if describe { "info" } else { "warning" };
     // Damaged packets are kept (no +discardcorrupt): a frame with a few lost packets decodes
     // with a small concealed patch, where a frame thrown away left every frame after it
     // without its reference (mosaic up to the next key frame) and the clips a frame short.
-    let mut a: Vec<String> = [
-        "-hide_banner",
-        "-nostdin",
-        "-nostats",
-        "-y",
-        "-loglevel",
-        level,
-        "-copyts",
-        "-thread_queue_size",
-        "4096",
-    ]
-    .map(String::from)
-    .to_vec();
+    let mut a: Vec<String> = ["-hide_banner", "-nostdin", "-nostats", "-y", "-loglevel", level, "-copyts", "-thread_queue_size", "4096"].map(String::from).to_vec();
     a.extend(input);
     let s = crate::util::strs;
     let from = program.map_or("0:".to_string(), |p| format!("0:p:{p}:"));
     let (video, sounds) = (format!("{from}v:0"), format!("{from}a?"));
     // Its subtitles too (DVB subtitles, teletext), as they come.
     let subs = format!("{from}s?");
-    let left_out: Vec<String> = empty
-        .iter()
-        .flat_map(|n| ["-map".to_string(), format!("-0:{n}")])
-        .collect();
+    let left_out: Vec<String> = empty.iter().flat_map(|n| ["-map".to_string(), format!("-0:{n}")]).collect();
     // 1. The stream as received, in segments.
     a.extend(s(&["-map", &video, "-map", &sounds, "-map", &subs]));
     a.extend(left_out.clone());
     // A sound that stops (an encoder that no longer sends it) does not hold the picture back:
     // FFmpeg waits for it 1 s at most (10 s by default, the source said lost meanwhile).
-    a.extend(s(&[
-        "-c",
-        "copy",
-        "-max_interleave_delta",
-        "1000000",
-        "-muxdelay",
-        "0",
-        "-muxpreload",
-        "0",
-        "-f",
-        "segment",
-        "-segment_time",
-        &SEGMENT.to_string(),
-        "-segment_format",
-        "mpegts",
-        "-reset_timestamps",
-        "0",
-        "-segment_list_type",
-        "csv",
-        "-segment_list_flags",
-        "+live",
-        "-segment_list",
-    ]));
+    a.extend(s(&["-c", "copy", "-max_interleave_delta", "1000000", "-muxdelay", "0", "-muxpreload", "0", "-f", "segment", "-segment_time", &SEGMENT.to_string(), "-segment_format", "mpegts", "-reset_timestamps", "0", "-segment_list_type", "csv", "-segment_list_flags", "+live", "-segment_list"]));
     a.push(d("master/list.csv"));
     a.push(d("master/s%08d.ts"));
     // 2. The same picture, its sounds and subtitles, same timestamps, for the preview and the
     // streams (UDP never waits for them).
     a.extend(s(&["-map", &video, "-map", &sounds, "-map", &subs]));
     a.extend(left_out);
-    a.extend(s(&[
-        "-c",
-        "copy",
-        "-max_interleave_delta",
-        "1000000",
-        "-muxdelay",
-        "0",
-        "-muxpreload",
-        "0",
-        "-f",
-        "mpegts",
-    ]));
+    a.extend(s(&["-c", "copy", "-max_interleave_delta", "1000000", "-muxdelay", "0", "-muxpreload", "0", "-f", "mpegts"]));
     a.push(format!("udp://127.0.0.1:{preview_port}?pkt_size=1316"));
     // 3. The programme guide (DVB EIT sections), decoded by the recorder.
     if let Some(map) = epg {
@@ -405,73 +306,17 @@ const PREVIEW_VIDEO: &str = "yadif=deint=interlaced,scale=-2:'min(540,ih)',forma
 /// Its sound: in step (see `AUDIO_SYNC`), and watched (silence).
 const PREVIEW_AUDIO: &str = "aresample=async=1:min_hard_comp=0.1,silencedetect=n=-60dB:d=2";
 
-pub fn preview_args(
-    preview_port: u16,
-    run_dir: &Path,
-    thumb: &Path,
-    audio: bool,
-    extra_audio: u32,
-) -> Vec<String> {
+pub fn preview_args(preview_port: u16, run_dir: &Path, thumb: &Path, audio: bool, extra_audio: u32) -> Vec<String> {
     let d = |p: &str| run_dir.join(p).to_string_lossy().into_owned();
     let s = crate::util::strs;
     // Its info lines too, tagged: what the picture and the sound show (black, frozen, silent).
-    let mut a = s(&[
-        "-hide_banner",
-        "-nostdin",
-        "-nostats",
-        "-y",
-        "-loglevel",
-        "level+info",
-        "-copyts",
-        "-thread_queue_size",
-        "4096",
-        "-i",
-    ]);
+    let mut a = s(&["-hide_banner", "-nostdin", "-nostats", "-y", "-loglevel", "level+info", "-copyts", "-thread_queue_size", "4096", "-i"]);
     // No timeout: it waits for the receiver, and is stopped with it.
-    a.push(format!(
-        "udp://127.0.0.1:{preview_port}?fifo_size=250000&overrun_nonfatal=1&buffer_size=16777216"
-    ));
+    a.push(format!("udp://127.0.0.1:{preview_port}?fifo_size=250000&overrun_nonfatal=1&buffer_size=16777216"));
     // 1. Video: same frames, same timestamps, light; no look-ahead (the live a second or two
     // behind the source).
     let keyframes = "expr:if(isnan(prev_forced_t),1,gte(t,prev_forced_t+1))";
-    a.extend(s(&[
-        "-map",
-        "0:v:0",
-        "-vf",
-        PREVIEW_VIDEO,
-        "-c:v",
-        "libx264",
-        "-preset",
-        "veryfast",
-        "-tune",
-        "zerolatency",
-        "-profile:v",
-        "main",
-        "-bf",
-        "0",
-        "-force_key_frames",
-        keyframes,
-        "-b:v",
-        "1200k",
-        "-maxrate",
-        "1600k",
-        "-bufsize",
-        "2400k",
-        "-an",
-        "-f",
-        "hls",
-        "-hls_segment_type",
-        "fmp4",
-        "-hls_time",
-        &PROXY_SEGMENT.to_string(),
-        "-hls_list_size",
-        "30",
-        "-hls_flags",
-        "+independent_segments",
-        "-hls_fmp4_init_filename",
-        "init.mp4",
-        "-hls_segment_filename",
-    ]));
+    a.extend(s(&["-map", "0:v:0", "-vf", PREVIEW_VIDEO, "-c:v", "libx264", "-preset", "veryfast", "-tune", "zerolatency", "-profile:v", "main", "-bf", "0", "-force_key_frames", keyframes, "-b:v", "1200k", "-maxrate", "1600k", "-bufsize", "2400k", "-an", "-f", "hls", "-hls_segment_type", "fmp4", "-hls_time", &PROXY_SEGMENT.to_string(), "-hls_list_size", "30", "-hls_flags", "+independent_segments", "-hls_fmp4_init_filename", "init.mp4", "-hls_segment_filename"]));
     a.push(d("video/p%08d.m4s"));
     a.push(d("video/index.m3u8"));
     // 2. Audio (first track, stereo).
@@ -480,32 +325,7 @@ pub fn preview_args(
         // Lost or damaged audio packets leave a hole in the times: filled with silence (and
         // overlaps cut), else the sound after it is joined early and drifts ahead of the picture.
         let mut track = |k: u32, filter: &str, dir: &str| {
-            a.extend(s(&[
-                "-map",
-                &format!("0:a:{k}"),
-                "-vn",
-                "-af",
-                filter,
-                "-c:a",
-                "aac",
-                "-b:a",
-                "128k",
-                "-ac",
-                "2",
-                "-ar",
-                "48000",
-                "-f",
-                "hls",
-                "-hls_segment_type",
-                "fmp4",
-                "-hls_time",
-                &PROXY_SEGMENT.to_string(),
-                "-hls_list_size",
-                "30",
-                "-hls_fmp4_init_filename",
-                "init.mp4",
-                "-hls_segment_filename",
-            ]));
+            a.extend(s(&["-map", &format!("0:a:{k}"), "-vn", "-af", filter, "-c:a", "aac", "-b:a", "128k", "-ac", "2", "-ar", "48000", "-f", "hls", "-hls_segment_type", "fmp4", "-hls_time", &PROXY_SEGMENT.to_string(), "-hls_list_size", "30", "-hls_fmp4_init_filename", "init.mp4", "-hls_segment_filename"]));
             a.push(d(&format!("{dir}/p%08d.m4s")));
             a.push(d(&format!("{dir}/index.m3u8")));
         };
@@ -518,18 +338,7 @@ pub fn preview_args(
         }
     }
     // 3. A still every 2 s for the recorder's card.
-    a.extend(s(&[
-        "-map",
-        "0:v:0",
-        "-vf",
-        "fps=1/2,yadif=deint=interlaced,scale=480:-2",
-        "-q:v",
-        "5",
-        "-update",
-        "1",
-        "-atomic_writing",
-        "1",
-    ]));
+    a.extend(s(&["-map", "0:v:0", "-vf", "fps=1/2,yadif=deint=interlaced,scale=480:-2", "-q:v", "5", "-update", "1", "-atomic_writing", "1"]));
     a.push(thumb.to_string_lossy().into_owned());
     a
 }
@@ -553,35 +362,33 @@ impl Relay {
         let _ = sock.set_read_timeout(Some(Duration::from_millis(200)));
         let local = std::net::Ipv4Addr::LOCALHOST;
         let key = format!("rec:{}", rec.id);
-        let spawned = std::thread::Builder::new()
-            .name("relay".into())
-            .spawn(move || {
-                crate::procs::tag_thread(key, "Receiving");
-                let mut buf = vec![0u8; 65536];
-                let mut taps: Vec<u16> = Vec::new();
-                let mut looked = 0i64;
-                // Its audio tracks, read as they pass: does the source still send sound?
-                let mut seen = crate::ts::Seen::default();
-                while !done.load(Ordering::Relaxed) {
-                    let Ok(n) = sock.recv(&mut buf) else { continue };
-                    let _ = sock.send_to(&buf[..n], (local, preview));
-                    let now = super::now_ms();
-                    for p in buf[..n].chunks(188) {
-                        seen.packet(p, now);
-                    }
-                    // The taps, looked at again every 50 ms (by time: a source of little bitrate makes
-                    // few packets).
-                    if now - looked >= 50 {
-                        looked = now;
-                        taps = rec.taps.lock().unwrap().iter().map(|t| t.1).collect();
-                        rec.last_packet.store(now, Ordering::Relaxed);
-                        rec.last_sound.store(seen.newest(), Ordering::Relaxed);
-                    }
-                    for &port in &taps {
-                        let _ = sock.send_to(&buf[..n], (local, port));
-                    }
+        let spawned = std::thread::Builder::new().name("relay".into()).spawn(move || {
+            crate::procs::tag_thread(key, "Receiving");
+            let mut buf = vec![0u8; 65536];
+            let mut taps: Vec<u16> = Vec::new();
+            let mut looked = 0i64;
+            // Its audio tracks, read as they pass: does the source still send sound?
+            let mut seen = crate::ts::Seen::default();
+            while !done.load(Ordering::Relaxed) {
+                let Ok(n) = sock.recv(&mut buf) else { continue };
+                let _ = sock.send_to(&buf[..n], (local, preview));
+                let now = super::now_ms();
+                for p in buf[..n].chunks(188) {
+                    seen.packet(p, now);
                 }
-            });
+                // The taps, looked at again every 50 ms (by time: a source of little bitrate makes
+                // few packets).
+                if now - looked >= 50 {
+                    looked = now;
+                    taps = rec.taps.lock().unwrap().iter().map(|t| t.1).collect();
+                    rec.last_packet.store(now, Ordering::Relaxed);
+                    rec.last_sound.store(seen.newest(), Ordering::Relaxed);
+                }
+                for &port in &taps {
+                    let _ = sock.send_to(&buf[..n], (local, port));
+                }
+            }
+        });
         if let Err(e) = spawned {
             tracing::error!("cannot start the relay of a recorder: {e}");
         }
@@ -594,13 +401,7 @@ fn set_receive_buffer(sock: &std::net::UdpSocket, bytes: i32) {
     use std::os::fd::AsRawFd;
     // SAFETY: setsockopt on an open socket, with a pointer to an int and its size.
     unsafe {
-        libc::setsockopt(
-            sock.as_raw_fd(),
-            libc::SOL_SOCKET,
-            libc::SO_RCVBUF,
-            (&bytes as *const i32).cast(),
-            std::mem::size_of::<i32>() as libc::socklen_t,
-        );
+        libc::setsockopt(sock.as_raw_fd(), libc::SOL_SOCKET, libc::SO_RCVBUF, (&bytes as *const i32).cast(), std::mem::size_of::<i32>() as libc::socklen_t);
     }
 }
 
@@ -609,13 +410,7 @@ fn free_port() -> Option<u16> {
     crate::util::free_port(false)
 }
 
-async fn record_once(
-    m: &Arc<Manager>,
-    rec: &Arc<Rec>,
-    cfg: &RecorderConfig,
-    cfg_rx: &mut watch::Receiver<RecorderConfig>,
-    stop_rx: &mut watch::Receiver<bool>,
-) -> Outcome {
+async fn record_once(m: &Arc<Manager>, rec: &Arc<Rec>, cfg: &RecorderConfig, cfg_rx: &mut watch::Receiver<RecorderConfig>, stop_rx: &mut watch::Receiver<bool>) -> Outcome {
     // A web page: is it live, and where is its stream? (No run is opened while it is not.)
     let source = if cfg.protocol == Protocol::Web {
         // Reading the page takes up to a minute and a half: a stop or new settings do not wait for it.
@@ -629,10 +424,7 @@ async fn record_once(
             Err(reason) => {
                 // In the journal (Système › Santé): why the page gives no live.
                 tracing::warn!("{}: {reason}", cfg.name);
-                return Outcome::Exited {
-                    had_data: false,
-                    message: reason,
-                };
+                return Outcome::Exited { had_data: false, message: reason };
             }
         }
     } else {
@@ -653,26 +445,12 @@ async fn record_once(
     let started = now_ms();
     let run_id = started.to_string();
     let run_dir = base.join(&run_id);
-    for sub in [
-        super::index::MASTER,
-        super::index::VIDEO,
-        super::index::AUDIO,
-    ] {
+    for sub in [super::index::MASTER, super::index::VIDEO, super::index::AUDIO] {
         if let Err(e) = std::fs::create_dir_all(run_dir.join(sub)) {
-            return Outcome::Exited {
-                had_data: false,
-                message: format!("{}: {e}", run_dir.display()),
-            };
+            return Outcome::Exited { had_data: false, message: format!("{}: {e}", run_dir.display()) };
         }
     }
-    let run = Run::new(
-        run_dir.clone(),
-        RunMeta {
-            id: run_id.clone(),
-            started,
-            media: None,
-        },
-    );
+    let run = Run::new(run_dir.clone(), RunMeta { id: run_id.clone(), started, media: None });
     run.save_meta();
     rec.runs.write().unwrap().push(run);
 
@@ -684,10 +462,7 @@ async fn record_once(
     // A web page: its browser started (or kept), before its stream is read.
     if cfg.protocol == Protocol::Page && crate::pages::ensure(cfg).is_none() {
         finish_run(rec, &run_id);
-        return Outcome::Exited {
-            had_data: false,
-            message: "page: cannot open its browser".into(),
-        };
+        return Outcome::Exited { had_data: false, message: "page: cannot open its browser".into() };
     }
     let input = match &source {
         Some(s) => super::web::input_args(s),
@@ -702,10 +477,7 @@ async fn record_once(
                 Ok(r) => r,
                 Err(e) => {
                     finish_run(rec, &run_id);
-                    return Outcome::Exited {
-                        had_data: false,
-                        message: e,
-                    };
+                    return Outcome::Exited { had_data: false, message: e };
                 }
             };
             let pipes =
@@ -730,13 +502,7 @@ async fn record_once(
             );
             let args = super::core_in::encoder_args(cfg, &r.video, r.channels, &video, &sound, &ts);
             tracing::debug!("{}: encoder: ffmpeg {}", cfg.name, args.join(" "));
-            let spawned = Command::new(&m.ffmpeg)
-                .args(&args)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::piped())
-                .kill_on_drop(true)
-                .spawn();
+            let spawned = Command::new(&m.ffmpeg).args(&args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).kill_on_drop(true).spawn();
             if let Ok(c) = &spawned {
                 crate::procs::tag(c.id(), format!("rec:{}", rec.id), "Encoding");
             }
@@ -763,11 +529,7 @@ async fn record_once(
                         crate::procs::tag_thread(key, "Capture");
                         let _ = tx.send(super::core_in::pump(r, video, sound, stop2));
                     });
-                    capture = Some(CardCapture {
-                        encoder,
-                        stop,
-                        done,
-                    });
+                    capture = Some(CardCapture { encoder, stop, done });
                 }
                 Err(e) => {
                     finish_run(rec, &run_id);
@@ -777,55 +539,28 @@ async fn record_once(
                     };
                 }
             }
-            vec![
-                "-f".into(),
-                "mpegts".into(),
-                "-i".into(),
-                ts.to_string_lossy().into_owned(),
-            ]
+            vec!["-f".into(), "mpegts".into(), "-i".into(), ts.to_string_lossy().into_owned()]
         }
         None => input_args_as(cfg, relay.as_deref()),
     };
     // MPEG-TS sources may carry a programme guide: FFmpeg describes the input to find it.
     let ts = cfg.protocol == Protocol::Core && relay.is_some();
     let found = rec.epg_found.lock().unwrap().clone();
-    let epg_map = found
-        .stream
-        .clone()
-        .filter(|_| ts && !rec.epg_failed.load(Ordering::Relaxed));
+    let epg_map = found.stream.clone().filter(|_| ts && !rec.epg_failed.load(Ordering::Relaxed));
     // The receiver sends its copy of the stream to the relay, which gives it to the preview and
     // to the streams.
-    let (Some(port), Ok(relay_sock)) = (free_port(), std::net::UdpSocket::bind("127.0.0.1:0"))
-    else {
+    let (Some(port), Ok(relay_sock)) = (free_port(), std::net::UdpSocket::bind("127.0.0.1:0")) else {
         finish_run(rec, &run_id);
-        return Outcome::Exited {
-            had_data: false,
-            message: "no free local port for the preview".into(),
-        };
+        return Outcome::Exited { had_data: false, message: "no free local port for the preview".into() };
     };
     let relay_port = relay_sock.local_addr().map(|a| a.port()).unwrap_or(0);
     let program = None;
     let empty = std::mem::take(&mut *rec.empty_streams.lock().unwrap());
     if !empty.is_empty() {
-        tracing::warn!(
-            "{}: streams {empty:?} of the source send nothing: left out",
-            cfg.name
-        );
+        tracing::warn!("{}: streams {empty:?} of the source send nothing: left out", cfg.name);
     }
-    let args = receiver_args(
-        input,
-        &run_dir,
-        ts,
-        epg_map.as_deref(),
-        relay_port,
-        program,
-        &empty,
-    );
-    let extra_audio = if audio {
-        rec.audio_extra.load(Ordering::Relaxed)
-    } else {
-        0
-    };
+    let args = receiver_args(input, &run_dir, ts, epg_map.as_deref(), relay_port, program, &empty);
+    let extra_audio = if audio { rec.audio_extra.load(Ordering::Relaxed) } else { 0 };
     for k in 1..=extra_audio {
         let _ = std::fs::create_dir_all(run_dir.join(format!("audio{k}")));
     }
@@ -835,12 +570,7 @@ async fn record_once(
     // The preview first: it listens before the receiver sends. A little lower priority: when the
     // server is short of CPU, the preview falls behind, never the recording.
     let mut pcmd = Command::new(&m.ffmpeg);
-    pcmd.args(&preview_args)
-        .current_dir(&run_dir)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
+    pcmd.args(&preview_args).current_dir(&run_dir).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).kill_on_drop(true);
     super::lower_priority(&mut pcmd, 5);
     let mut preview = match pcmd.spawn() {
         Ok(c) => {
@@ -849,10 +579,7 @@ async fn record_once(
         }
         Err(e) => {
             finish_run(rec, &run_id);
-            return Outcome::Exited {
-                had_data: false,
-                message: format!("cannot start {}: {e}", m.ffmpeg),
-            };
+            return Outcome::Exited { had_data: false, message: format!("cannot start {}: {e}", m.ffmpeg) };
         }
     };
     let _relay = Relay::start(relay_sock, port, rec.clone());
@@ -869,10 +596,7 @@ async fn record_once(
                 if l.contains("[info]") || l.contains("[verbose]") {
                     continue;
                 }
-                let l = l
-                    .replacen("[warning] ", "", 1)
-                    .replacen("[error] ", "", 1)
-                    .replacen("[fatal] ", "", 1);
+                let l = l.replacen("[warning] ", "", 1).replacen("[error] ", "", 1).replacen("[fatal] ", "", 1);
                 // Its own input overflowing: the server is too busy for the preview (the recording is
                 // whole). Its decoder's complaints are not counted: the receiver already saw the
                 // damaged packets, and a preview that skips makes its own.
@@ -898,10 +622,7 @@ async fn record_once(
                     Some(Ok(out)) => stdin = out,
                     _ => {
                         finish_run(rec, &run_id);
-                        return Outcome::Exited {
-                            had_data: false,
-                            message: "web: cannot read yt-dlp's output".into(),
-                        };
+                        return Outcome::Exited { had_data: false, message: "web: cannot read yt-dlp's output".into() };
                     }
                 }
                 if let Some(err) = f.stderr.take() {
@@ -922,10 +643,7 @@ async fn record_once(
             }
             Err(e) => {
                 finish_run(rec, &run_id);
-                return Outcome::Exited {
-                    had_data: false,
-                    message: format!("web: cannot start yt-dlp: {e}"),
-                };
+                return Outcome::Exited { had_data: false, message: format!("web: cannot start yt-dlp: {e}") };
             }
         }
     }
@@ -938,10 +656,7 @@ async fn record_once(
                     Some(Ok(out)) => stdin = out,
                     _ => {
                         finish_run(rec, &run_id);
-                        return Outcome::Exited {
-                            had_data: false,
-                            message: "pattern: cannot read its output".into(),
-                        };
+                        return Outcome::Exited { had_data: false, message: "pattern: cannot read its output".into() };
                     }
                 }
                 if let Some(err) = f.stderr.take() {
@@ -963,26 +678,12 @@ async fn record_once(
             }
             Err(e) => {
                 finish_run(rec, &run_id);
-                return Outcome::Exited {
-                    had_data: false,
-                    message: format!("pattern: cannot start {}: {e}", m.ffmpeg),
-                };
+                return Outcome::Exited { had_data: false, message: format!("pattern: cannot start {}: {e}", m.ffmpeg) };
             }
         }
     }
-    let stdout = if epg_map.is_some() {
-        Stdio::piped()
-    } else {
-        Stdio::null()
-    };
-    let child = Command::new(&m.ffmpeg)
-        .args(&args)
-        .current_dir(&run_dir)
-        .stdin(stdin)
-        .stdout(stdout)
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn();
+    let stdout = if epg_map.is_some() { Stdio::piped() } else { Stdio::null() };
+    let child = Command::new(&m.ffmpeg).args(&args).current_dir(&run_dir).stdin(stdin).stdout(stdout).stderr(Stdio::piped()).kill_on_drop(true).spawn();
     if let Ok(c) = &child {
         crate::procs::tag(c.id(), format!("rec:{}", rec.id), "Recording");
     }
@@ -991,10 +692,7 @@ async fn record_once(
         Err(e) => {
             stop_child(&mut preview).await;
             finish_run(rec, &run_id);
-            return Outcome::Exited {
-                had_data: false,
-                message: format!("cannot start {}: {e}", m.ffmpeg),
-            };
+            return Outcome::Exited { had_data: false, message: format!("cannot start {}: {e}", m.ffmpeg) };
         }
     };
     let log: Arc<Mutex<VecDeque<String>>> = Default::default();
@@ -1003,12 +701,7 @@ async fn record_once(
     if let Some(err) = child.stderr.take() {
         let log = log.clone();
         let name = cfg.name.clone();
-        let (rec2, epg_new2, mapped, data_dir2) = (
-            rec.clone(),
-            epg_new.clone(),
-            epg_map.is_some(),
-            m.data_dir().to_path_buf(),
-        );
+        let (rec2, epg_new2, mapped, data_dir2) = (rec.clone(), epg_new.clone(), epg_map.is_some(), m.data_dir().to_path_buf());
         let said_of = cfg.clone();
         tokio::spawn(async move {
             let mut lines = tokio::io::BufReader::new(err).lines();
@@ -1031,18 +724,11 @@ async fn record_once(
                         pictures.push(n);
                     }
                 }
-                if let Some(kind) =
-                    glitch_of(&l).filter(|_| joined.elapsed() > Duration::from_secs(5))
-                {
+                if let Some(kind) = glitch_of(&l).filter(|_| joined.elapsed() > Duration::from_secs(5)) {
                     rec2.glitch(kind);
                     // Of picture or of sound ("Packet corrupt (stream = 1, dts = …)").
                     if let Some(n) = corrupt_stream(&l) {
-                        rec2.damage[if pictures.is_empty() && n == 0 || pictures.contains(&n) {
-                            0
-                        } else {
-                            1
-                        }]
-                        .fetch_add(1, Ordering::Relaxed);
+                        rec2.damage[if pictures.is_empty() && n == 0 || pictures.contains(&n) { 0 } else { 1 }].fetch_add(1, Ordering::Relaxed);
                     }
                 }
                 if ts && info.line(&l) && !mapped && !rec2.epg_failed.load(Ordering::Relaxed) {
@@ -1068,26 +754,14 @@ async fn record_once(
     }
     tracing::info!("{}: recording ({})", cfg.name, run_dir.display());
     if let Some(out) = child.stdout.take() {
-        tokio::spawn(read_guide(
-            m.data_dir().to_path_buf(),
-            rec.clone(),
-            found.service,
-            out,
-        ));
+        tokio::spawn(read_guide(m.data_dir().to_path_buf(), rec.clone(), found.service, out));
     }
 
     // Only a live web page gives its last segments again when it is read anew (its DVR window);
     // another source restarting its clock from 0 (an encoder reconnecting, SDI, NDI, the test
     // pattern) is new picture, never a repeat: nothing of it is passed over.
-    let dup_end = if cfg.protocol == Protocol::Web {
-        *rec.last_end.lock().unwrap()
-    } else {
-        None
-    };
-    let mut scan = Scanner {
-        dup_end,
-        ..Default::default()
-    };
+    let dup_end = if cfg.protocol == Protocol::Web { *rec.last_end.lock().unwrap() } else { None };
+    let mut scan = Scanner { dup_end, ..Default::default() };
     let mut tick = tokio::time::interval(Duration::from_millis(500));
     let mut lag_logged = 0i64;
     // The preview's pictures: how far they went, and since when they have not gone further; when
@@ -1301,11 +975,7 @@ async fn record_once(
 /// "  Stream #0:1[0x101](fra): Audio: mp2 …" → (1, false): a stream of the input, and whether it is pictures.
 fn stream_kind(line: &str) -> Option<(u32, bool)> {
     let rest = line.trim_start().strip_prefix("Stream #0:")?;
-    let n: u32 = rest
-        .split(|c: char| !c.is_ascii_digit())
-        .next()?
-        .parse()
-        .ok()?;
+    let n: u32 = rest.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()?;
     let video = rest.contains(": Video:");
     (video || rest.contains(": Audio:")).then_some((n, video))
 }
@@ -1313,21 +983,14 @@ fn stream_kind(line: &str) -> Option<(u32, bool)> {
 /// "[mpegts @ 0x9] Could not find codec parameters for stream 2 (Audio: mp3 …): unspecified frame
 /// size" → 2: an audio track that sent nothing while FFmpeg looked (it cannot be copied).
 fn empty_stream(line: &str) -> Option<u32> {
-    let rest = line
-        .split_once("Could not find codec parameters for stream ")?
-        .1;
+    let rest = line.split_once("Could not find codec parameters for stream ")?.1;
     let (n, kind) = rest.split_once(' ')?;
     kind.starts_with("(Audio").then(|| n.parse().ok()).flatten()
 }
 
 /// "[mpegts @ 0x9] Packet corrupt (stream = 1, dts = 1234)." → 1.
 fn corrupt_stream(line: &str) -> Option<u32> {
-    line.split_once("Packet corrupt (stream = ")?
-        .1
-        .split(|c: char| !c.is_ascii_digit())
-        .next()?
-        .parse()
-        .ok()
+    line.split_once("Packet corrupt (stream = ")?.1.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()
 }
 
 /// A reception problem in FFmpeg's words: packets lost before FFmpeg (the network or a
@@ -1340,21 +1003,10 @@ fn glitch_of(line: &str) -> Option<super::Glitch> {
         return None;
     }
     const DAMAGED: [&str; 10] = [
-        "packet corrupt",
-        "error while decoding",
-        "decode_slice_header error",
-        "concealing",
-        "invalid nal unit",
-        "missing picture",
-        "non-existing pps",
-        "continuity check failed",
-        "corrupt decoded frame",
-        "no frame!",
+        "packet corrupt", "error while decoding", "decode_slice_header error", "concealing",
+        "invalid nal unit", "missing picture", "non-existing pps", "continuity check failed", "corrupt decoded frame", "no frame!",
     ];
-    if l.contains("circular buffer overrun")
-        || l.contains("packet loss")
-        || l.contains("missed") && l.contains("packets")
-    {
+    if l.contains("circular buffer overrun") || l.contains("packet loss") || l.contains("missed") && l.contains("packets") {
         Some(super::Glitch::Lost)
     } else if DAMAGED.iter().any(|k| l.contains(k)) {
         Some(super::Glitch::Damaged)
@@ -1364,12 +1016,7 @@ fn glitch_of(line: &str) -> Option<super::Glitch> {
 }
 
 /// Decodes the guide FFmpeg writes on its output, keeps it, saves it now and then.
-async fn read_guide(
-    data_dir: PathBuf,
-    rec: Arc<Rec>,
-    service: Option<u16>,
-    mut out: tokio::process::ChildStdout,
-) {
+async fn read_guide(data_dir: PathBuf, rec: Arc<Rec>, service: Option<u16>, mut out: tokio::process::ChildStdout) {
     use tokio::io::AsyncReadExt;
     let path = super::epg::path(&data_dir, &rec.id);
     let mut sections = super::epg::Sections::default();
@@ -1381,11 +1028,7 @@ async fn read_guide(
             Ok(0) | Err(_) => break,
             Ok(n) => n,
         };
-        let events: Vec<_> = sections
-            .push(&buf[..n])
-            .iter()
-            .flat_map(|s| decoder.section(s))
-            .collect();
+        let events: Vec<_> = sections.push(&buf[..n]).iter().flat_map(|s| decoder.section(s)).collect();
         if events.is_empty() {
             continue;
         }
@@ -1422,18 +1065,13 @@ fn measure(m: &Arc<Manager>, rec: &Arc<Rec>, run_id: &str, todo: Vec<Wave>) {
         let mut batches: Vec<Vec<Wave>> = Vec::new();
         for w in todo {
             match batches.last_mut() {
-                Some(b) if b.last().is_some_and(|l| l.n + 1 == w.n && l.init == w.init) => {
-                    b.push(w)
-                }
+                Some(b) if b.last().is_some_and(|l| l.n + 1 == w.n && l.init == w.init) => b.push(w),
                 _ => batches.push(vec![w]),
             }
         }
         for batch in batches {
             let segs: Vec<(&Path, f64)> = batch.iter().map(|w| (w.seg.as_path(), w.dur)).collect();
-            let Some(levels) = super::index::wave::compute_many(&ffmpeg, &batch[0].init, &segs)
-            else {
-                continue;
-            };
+            let Some(levels) = super::index::wave::compute_many(&ffmpeg, &batch[0].init, &segs) else { continue };
             for (w, levels) in batch.iter().zip(levels) {
                 if levels.is_empty() {
                     continue;
@@ -1464,11 +1102,7 @@ const WAVE_BATCH: usize = 4;
 /// "[in#0 @ 0x55…] Error opening input: Connection refused" → "Error opening input: Connection refused".
 fn clean_message(l: &str) -> String {
     let l = l.trim();
-    let l = if l.starts_with('[') {
-        l.split_once("] ").map(|(_, r)| r).unwrap_or(l)
-    } else {
-        l
-    };
+    let l = if l.starts_with('[') { l.split_once("] ").map(|(_, r)| r).unwrap_or(l) } else { l };
     l.chars().take(200).collect()
 }
 
@@ -1538,16 +1172,7 @@ fn finish_run(rec: &Rec, run_id: &str) {
 
 /// A line of the test pattern's FFmpeg written as its output is closed (the receiver stopped).
 fn pattern_closed(line: &str) -> bool {
-    [
-        "Broken pipe",
-        "Error muxing a packet",
-        "Conversion failed",
-        "Error writing trailer",
-        "Error closing file",
-        "Terminating thread with return code",
-    ]
-    .iter()
-    .any(|k| line.contains(k))
+    ["Broken pipe", "Error muxing a packet", "Conversion failed", "Error writing trailer", "Error closing file", "Terminating thread with return code"].iter().any(|k| line.contains(k))
 }
 
 /// Follows what FFmpeg writes.
@@ -1579,8 +1204,7 @@ struct Scanner {
 impl Scanner {
     /// Already recorded: on the previous recording's timeline, before its end.
     fn duplicate(&self, t0: f64, t1: f64) -> bool {
-        self.dup_end
-            .is_some_and(|e| t0 >= e - 300.0 && t1 <= e + 0.1)
+        self.dup_end.is_some_and(|e| t0 >= e - 300.0 && t1 <= e + 0.1)
     }
 }
 
@@ -1594,49 +1218,23 @@ impl Scanner {
     }
 
     fn scan(&mut self, m: &Manager, rec: &Rec, run_id: &str, last: bool) {
-        let Some(dir) = rec
-            .runs
-            .read()
-            .unwrap()
-            .iter()
-            .find(|r| r.meta.id == run_id)
-            .map(|r| r.dir.clone())
-        else {
-            return;
-        };
+        let Some(dir) = rec.runs.read().unwrap().iter().find(|r| r.meta.id == run_id).map(|r| r.dir.clone()) else { return };
         let now = now_ms() as f64;
         let new_master = self.read_csv(&m.ffmpeg, &dir, now);
         let new_segments = !new_master.is_empty();
         // The preview's fragments are read once the recording has its first segment: their times
         // are put on its turn of 26 h 30 (see `same_turn`).
         let ready = self.first_t0.is_some();
-        let new_video = if ready {
-            self.read_proxy(&dir, true)
-        } else {
-            Vec::new()
-        };
-        let new_audio = if !ready || rec.no_audio.load(Ordering::Relaxed) {
-            Vec::new()
-        } else {
-            self.read_proxy(&dir, false)
-        };
+        let new_video = if ready { self.read_proxy(&dir, true) } else { Vec::new() };
+        let new_audio = if !ready || rec.no_audio.load(Ordering::Relaxed) { Vec::new() } else { self.read_proxy(&dir, false) };
         let mut media = None;
         if !self.probed {
             if let Some(first) = new_master.first() {
                 self.probed = true;
-                media = probe(
-                    &m.ffmpeg,
-                    &dir.join(super::index::MASTER)
-                        .join(format!("s{:08}.ts", first.n)),
-                );
+                media = probe(&m.ffmpeg, &dir.join(super::index::MASTER).join(format!("s{:08}.ts", first.n)));
                 // More sound tracks than the preview makes: the run starts again with them all.
-                let want = media
-                    .as_ref()
-                    .map(|mi| mi.audio_tracks.saturating_sub(1).min(super::PREVIEW_EXTRA))
-                    .unwrap_or(0);
-                if want > rec.audio_extra.load(Ordering::Relaxed)
-                    && !rec.no_audio.load(Ordering::Relaxed)
-                {
+                let want = media.as_ref().map(|mi| mi.audio_tracks.saturating_sub(1).min(super::PREVIEW_EXTRA)).unwrap_or(0);
+                if want > rec.audio_extra.load(Ordering::Relaxed) && !rec.no_audio.load(Ordering::Relaxed) {
                     rec.audio_extra.store(want, Ordering::Relaxed);
                     rec.restart_run.notify_one();
                 }
@@ -1644,9 +1242,7 @@ impl Scanner {
         }
         {
             let mut runs = rec.runs.write().unwrap();
-            let Some(run) = runs.iter_mut().find(|r| r.meta.id == run_id) else {
-                return;
-            };
+            let Some(run) = runs.iter_mut().find(|r| r.meta.id == run_id) else { return };
             for s in new_master {
                 run.append_master(s);
             }
@@ -1664,35 +1260,19 @@ impl Scanner {
                         }
                     }
                 }
-                let Some(offset) = run.track(video).offset else {
-                    continue;
-                };
+                let Some(offset) = run.track(video).offset else { continue };
                 let ts = run.track(video).timescale.max(1) as f64;
                 for (n, dur, tfdt, bytes) in segs {
                     let t0 = offset + tfdt as f64 / ts;
                     if self.duplicate(t0, t0 + dur) {
                         continue;
                     }
-                    run.append_proxy(
-                        video,
-                        PSeg {
-                            n,
-                            t0,
-                            t1: t0 + dur,
-                            bytes,
-                        },
-                    );
+                    run.append_proxy(video, PSeg { n, t0, t1: t0 + dur, bytes });
                     if video {
                         self.video_t1 = Some(self.video_t1.map_or(t0 + dur, |v| v.max(t0 + dur)));
                     }
                     if !video {
-                        self.waves.push(Wave {
-                            n,
-                            init: run.track_dir(false).join("init.mp4"),
-                            seg: run.proxy_path(false, n),
-                            dur,
-                            out: run.wave_path(n),
-                        });
+                        self.waves.push(Wave { n, init: run.track_dir(false).join("init.mp4"), seg: run.proxy_path(false, n), dur, out: run.wave_path(n) });
                     }
                 }
             }
@@ -1713,14 +1293,7 @@ impl Scanner {
             if size > 0 || new_segments {
                 self.had_data = true;
                 // A card without signal goes on giving (black) frames: recorded, but said.
-                rec.set_state(
-                    if rec.no_signal.load(Ordering::Relaxed) {
-                        State::Nosignal
-                    } else {
-                        State::Recording
-                    },
-                    "",
-                );
+                rec.set_state(if rec.no_signal.load(Ordering::Relaxed) { State::Nosignal } else { State::Recording }, "");
             }
         } else {
             self.still_ticks += 1;
@@ -1733,9 +1306,7 @@ impl Scanner {
 
     fn read_csv(&mut self, ffmpeg: &str, dir: &Path, now: f64) -> Vec<Seg> {
         let path = dir.join(super::index::MASTER).join("list.csv");
-        let Ok(mut f) = std::fs::File::open(&path) else {
-            return Vec::new();
-        };
+        let Ok(mut f) = std::fs::File::open(&path) else { return Vec::new() };
         if f.seek(SeekFrom::Start(self.csv_offset)).is_err() {
             return Vec::new();
         }
@@ -1743,29 +1314,19 @@ impl Scanner {
         if f.read_to_string(&mut buf).is_err() {
             return Vec::new();
         }
-        let Some(end) = buf.rfind('\n') else {
-            return Vec::new();
-        };
+        let Some(end) = buf.rfind('\n') else { return Vec::new() };
         self.csv_offset += end as u64 + 1;
         let mut out = Vec::new();
         for line in buf[..end].lines() {
             let mut it = line.split(',');
-            let (Some(name), Some(t0), Some(t1)) = (it.next(), it.next(), it.next()) else {
-                continue;
-            };
-            let (Some(n), Ok(mut t0), Ok(t1)) =
-                (seq_of(name), t0.parse::<f64>(), t1.parse::<f64>())
-            else {
-                continue;
-            };
+            let (Some(name), Some(t0), Some(t1)) = (it.next(), it.next(), it.next()) else { continue };
+            let (Some(n), Ok(mut t0), Ok(t1)) = (seq_of(name), t0.parse::<f64>(), t1.parse::<f64>()) else { continue };
             let file = dir.join(super::index::MASTER).join(name);
             // The first segment says it starts at 0: read its real start.
             if self.anchor.is_none() || t1 - t0 > (SEGMENT * 4) as f64 {
                 // The file's clock starts again from 0 every 26 h 30 (MPEG-TS), the list's goes on:
                 // the start read in the file, on the list's turn of the clock.
-                t0 = start_time(ffmpeg, &file)
-                    .map(|t| super::same_turn(t, t1))
-                    .unwrap_or(t1 - SEGMENT as f64);
+                t0 = start_time(ffmpeg, &file).map(|t| super::same_turn(t, t1)).unwrap_or(t1 - SEGMENT as f64);
             }
             if t1 <= t0 {
                 continue;
@@ -1792,61 +1353,35 @@ impl Scanner {
             };
             self.anchor = Some(anchor);
             let bytes = std::fs::metadata(&file).map(|m| m.len()).unwrap_or(0);
-            out.push(Seg {
-                n,
-                t0,
-                t1,
-                wall0: anchor + t0 * 1000.0,
-                bytes,
-            });
+            out.push(Seg { n, t0, t1, wall0: anchor + t0 * 1000.0, bytes });
         }
         out
     }
 
     /// New proxy fragments: (number, duration, first decode time).
     fn read_proxy(&mut self, dir: &Path, video: bool) -> Vec<(u32, f64, u64, u64)> {
-        let tdir = dir.join(if video {
-            super::index::VIDEO
-        } else {
-            super::index::AUDIO
-        });
-        let Ok(list) = std::fs::read_to_string(tdir.join("index.m3u8")) else {
-            return Vec::new();
-        };
-        let last = if video {
-            &mut self.last_video
-        } else {
-            &mut self.last_audio
-        };
+        let tdir = dir.join(if video { super::index::VIDEO } else { super::index::AUDIO });
+        let Ok(list) = std::fs::read_to_string(tdir.join("index.m3u8")) else { return Vec::new() };
+        let last = if video { &mut self.last_video } else { &mut self.last_audio };
         let mut out = Vec::new();
         let mut dur = None;
         for line in list.lines() {
             if let Some(d) = line.strip_prefix("#EXTINF:") {
-                dur = d
-                    .trim_end_matches(',')
-                    .split(',')
-                    .next()
-                    .and_then(|d| d.parse::<f64>().ok());
+                dur = d.trim_end_matches(',').split(',').next().and_then(|d| d.parse::<f64>().ok());
                 continue;
             }
             if line.starts_with('#') || line.is_empty() {
                 continue;
             }
-            let (Some(n), Some(d)) = (seq_of(line), dur.take()) else {
-                continue;
-            };
+            let (Some(n), Some(d)) = (seq_of(line), dur.take()) else { continue };
             if last.is_some_and(|l| n <= l) {
                 continue;
             }
             let mut head = vec![0u8; 64 * 1024];
-            let Ok(mut f) = std::fs::File::open(tdir.join(line)) else {
-                continue;
-            };
+            let Ok(mut f) = std::fs::File::open(tdir.join(line)) else { continue };
             let len = f.read(&mut head).unwrap_or(0);
             head.truncate(len);
-            let Some(tfdt) = mp4::first_tfdt(&head) else {
-                continue;
-            };
+            let Some(tfdt) = mp4::first_tfdt(&head) else { continue };
             *last = Some(n);
             let bytes = f.metadata().map(|m| m.len()).unwrap_or(0);
             out.push((n, d, tfdt, bytes));
@@ -1863,31 +1398,18 @@ fn lag_between(recorded: f64, previewed: f64) -> f64 {
     let wrap = super::PTS_WRAP;
     let d = (recorded - previewed).rem_euclid(wrap);
     // Just past a turn: the preview a little ahead, not a whole turn behind.
-    if d > wrap / 2.0 {
-        0.0
-    } else {
-        d
-    }
+    if d > wrap / 2.0 { 0.0 } else { d }
 }
 
 /// "s00000012.ts" → 12.
 fn seq_of(name: &str) -> Option<u32> {
     let stem = Path::new(name).file_stem()?.to_str()?;
-    stem.trim_start_matches(|c: char| !c.is_ascii_digit())
-        .parse()
-        .ok()
+    stem.trim_start_matches(|c: char| !c.is_ascii_digit()).parse().ok()
 }
 
 fn newest_size(dir: &Path) -> u64 {
     std::fs::read_dir(dir)
-        .map(|rd| {
-            rd.flatten()
-                .filter(|e| e.file_name().to_string_lossy().ends_with(".ts"))
-                .max_by_key(|e| e.file_name())
-                .and_then(|e| e.metadata().ok())
-                .map(|m| m.len())
-                .unwrap_or(0)
-        })
+        .map(|rd| rd.flatten().filter(|e| e.file_name().to_string_lossy().ends_with(".ts")).max_by_key(|e| e.file_name()).and_then(|e| e.metadata().ok()).map(|m| m.len()).unwrap_or(0))
         .unwrap_or(0)
 }
 
@@ -1900,18 +1422,7 @@ fn ffprobe_of(ffmpeg: &str) -> PathBuf {
 }
 
 fn start_time(ffmpeg: &str, file: &Path) -> Option<f64> {
-    let out = std::process::Command::new(ffprobe_of(ffmpeg))
-        .args([
-            "-v",
-            "error",
-            "-show_entries",
-            "format=start_time",
-            "-of",
-            "csv=p=0",
-        ])
-        .arg(file)
-        .output()
-        .ok()?;
+    let out = std::process::Command::new(ffprobe_of(ffmpeg)).args(["-v", "error", "-show_entries", "format=start_time", "-of", "csv=p=0"]).arg(file).output().ok()?;
     String::from_utf8_lossy(&out.stdout).trim().parse().ok()
 }
 
@@ -1936,15 +1447,8 @@ pub fn probe(ffmpeg: &str, file: &Path) -> Option<MediaInfo> {
     let streams = v["streams"].as_array()?;
     let video = streams.iter().find(|s| s["codec_type"] == "video")?;
     // avg_frame_rate counts frames (an interlaced stream may give its field rate as r_frame_rate).
-    let rate = video["avg_frame_rate"]
-        .as_str()
-        .filter(|r| *r != "0/0")
-        .or(video["r_frame_rate"].as_str().filter(|r| *r != "0/0"))
-        .unwrap_or("25/1");
-    let (num, den) = rate
-        .split_once('/')
-        .and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?)))
-        .unwrap_or((25, 1));
+    let rate = video["avg_frame_rate"].as_str().filter(|r| *r != "0/0").or(video["r_frame_rate"].as_str().filter(|r| *r != "0/0")).unwrap_or("25/1");
+    let (num, den) = rate.split_once('/').and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?))).unwrap_or((25, 1));
     let field = video["field_order"].as_str().unwrap_or("progressive");
     let interlaced = matches!(field, "tt" | "bb" | "tb" | "bt");
     Some(MediaInfo {
@@ -1954,25 +1458,10 @@ pub fn probe(ffmpeg: &str, file: &Path) -> Option<MediaInfo> {
         fps_num: num,
         fps_den: den,
         interlaced,
-        audio_tracks: streams
-            .iter()
-            .filter(|s| s["codec_type"] == "audio")
-            .count() as u32,
-        audio_langs: streams
-            .iter()
-            .filter(|s| s["codec_type"] == "audio")
-            .map(|s| s["tags"]["language"].as_str().unwrap_or("").to_string())
-            .collect(),
-        audio_kinds: streams
-            .iter()
-            .filter(|s| s["codec_type"] == "audio")
-            .map(|s| audio_kind(&s["disposition"]).to_string())
-            .collect(),
-        subtitles: streams
-            .iter()
-            .filter(|s| s["codec_type"] == "subtitle")
-            .map(|s| s["codec_name"].as_str().unwrap_or("").to_string())
-            .collect(),
+        audio_tracks: streams.iter().filter(|s| s["codec_type"] == "audio").count() as u32,
+        audio_langs: streams.iter().filter(|s| s["codec_type"] == "audio").map(|s| s["tags"]["language"].as_str().unwrap_or("").to_string()).collect(),
+        audio_kinds: streams.iter().filter(|s| s["codec_type"] == "audio").map(|s| audio_kind(&s["disposition"]).to_string()).collect(),
+        subtitles: streams.iter().filter(|s| s["codec_type"] == "subtitle").map(|s| s["codec_name"].as_str().unwrap_or("").to_string()).collect(),
     })
 }
 
@@ -2012,23 +1501,14 @@ mod tests {
 
     #[test]
     fn pattern_end_is_not_a_fault() {
-        assert!(pattern_closed(
-            "[out#0/mpegts @ 0x55] Error writing trailer: Broken pipe"
-        ));
-        assert!(pattern_closed(
-            "[out#0/mpegts @ 0x55] Error muxing a packet"
-        ));
-        assert!(!pattern_closed(
-            "[lavfi @ 0x55] Unable to find a suitable output format"
-        ));
+        assert!(pattern_closed("[out#0/mpegts @ 0x55] Error writing trailer: Broken pipe"));
+        assert!(pattern_closed("[out#0/mpegts @ 0x55] Error muxing a packet"));
+        assert!(!pattern_closed("[lavfi @ 0x55] Unable to find a suitable output format"));
     }
 
     #[test]
     fn duplicates_only_before_the_previous_end() {
-        let s = Scanner {
-            dup_end: Some(25.5),
-            ..Default::default()
-        };
+        let s = Scanner { dup_end: Some(25.5), ..Default::default() };
         assert!(s.duplicate(18.0, 24.0));
         assert!(!s.duplicate(24.0, 30.0));
         // Without a previous end (every source but a web page): nothing is passed over.
@@ -2041,36 +1521,14 @@ mod tests {
         let i = a.iter().position(|x| x == "0:a:0").unwrap();
         assert_eq!(a[i + 2], "-af");
         assert!(a[i + 3].starts_with(AUDIO_SYNC));
-        assert!(a.contains(
-            &"udp://127.0.0.1:5000?fifo_size=250000&overrun_nonfatal=1&buffer_size=16777216"
-                .to_string()
-        ));
+        assert!(a.contains(&"udp://127.0.0.1:5000?fifo_size=250000&overrun_nonfatal=1&buffer_size=16777216".to_string()));
         // The receiver only copies (no encoding), and keeps the damaged frames: thrown away, they
         // make the mosaic last to the next key frame.
-        let r = receiver_args(
-            vec!["-i".into(), "x".into()],
-            Path::new("/r"),
-            false,
-            None,
-            5000,
-            None,
-            &[],
-        );
-        assert!(!r.iter().any(|x| x.contains("discardcorrupt")
-            || x.contains("libx264")
-            || x == "-vf"
-            || x == "-af"));
+        let r = receiver_args(vec!["-i".into(), "x".into()], Path::new("/r"), false, None, 5000, None, &[]);
+        assert!(!r.iter().any(|x| x.contains("discardcorrupt") || x.contains("libx264") || x == "-vf" || x == "-af"));
         assert!(r.contains(&"udp://127.0.0.1:5000?pkt_size=1316".to_string()));
         // A track that sends nothing: left out of both outputs.
-        let r = receiver_args(
-            vec!["-i".into(), "x".into()],
-            Path::new("/r"),
-            false,
-            None,
-            5000,
-            None,
-            &[2],
-        );
+        let r = receiver_args(vec!["-i".into(), "x".into()], Path::new("/r"), false, None, 5000, None, &[2]);
         assert_eq!(r.iter().filter(|x| *x == "-0:2").count(), 2);
         assert_eq!(empty_stream("[mpegts @ 0x5] Could not find codec parameters for stream 2 (Audio: mp3 (mp3float), 0 channels, fltp): unspecified frame size"), Some(2));
         assert_eq!(empty_stream("[mpegts @ 0x5] Could not find codec parameters for stream 3 (Subtitle: dvb_teletext)"), None);
@@ -2080,10 +1538,7 @@ mod tests {
     fn a_file_start_on_the_right_turn() {
         let wrap = crate::recorder::PTS_WRAP;
         // Ten turns: the file says 500 s, the list ends the segment 6 s later on the tenth turn.
-        assert!(
-            (crate::recorder::same_turn(500.0, 10.0 * wrap + 506.0) - (10.0 * wrap + 500.0)).abs()
-                < 1e-6
-        );
+        assert!((crate::recorder::same_turn(500.0, 10.0 * wrap + 506.0) - (10.0 * wrap + 500.0)).abs() < 1e-6);
         assert_eq!(crate::recorder::same_turn(500.0, 506.0), 500.0);
         // Just after a turn: the file says near the end of the turn, the list a little past it.
         assert!((crate::recorder::same_turn(wrap - 2.0, wrap + 4.0) - (wrap - 2.0)).abs() < 1e-6);
@@ -2102,40 +1557,16 @@ mod tests {
     #[test]
     fn glitches() {
         assert_eq!(glitch_of("[udp @ 0x5] Circular buffer overrun. Surge of data? To avoid, increase fifo_size URL option."), Some(super::super::Glitch::Lost));
-        assert_eq!(
-            glitch_of("[h264 @ 0x7] concealing 845 DC, 845 AC, 845 MV errors in P frame"),
-            Some(super::super::Glitch::Damaged)
-        );
-        assert_eq!(
-            glitch_of("[mpegts @ 0x9] Packet corrupt (stream = 0, dts = 1234)."),
-            Some(super::super::Glitch::Damaged)
-        );
-        assert_eq!(
-            glitch_of("[segment @ 0x1] Opening 'x.ts' for writing"),
-            None
-        );
+        assert_eq!(glitch_of("[h264 @ 0x7] concealing 845 DC, 845 AC, 845 MV errors in P frame"), Some(super::super::Glitch::Damaged));
+        assert_eq!(glitch_of("[mpegts @ 0x9] Packet corrupt (stream = 0, dts = 1234)."), Some(super::super::Glitch::Damaged));
+        assert_eq!(glitch_of("[segment @ 0x1] Opening 'x.ts' for writing"), None);
         // Said again of the same packet: not counted twice.
-        assert_eq!(
-            glitch_of("[in#0/mpegts @ 0x5] corrupt input packet in stream 1"),
-            None
-        );
+        assert_eq!(glitch_of("[in#0/mpegts @ 0x5] corrupt input packet in stream 1"), None);
         assert_eq!(glitch_of("[mpegts @ 0x9] PES packet size mismatch"), None);
-        assert_eq!(
-            glitch_of("[rtp @ 0x9] RTP: missed 3 packets"),
-            Some(super::super::Glitch::Lost)
-        );
-        assert_eq!(
-            corrupt_stream("[mpegts @ 0x9] Packet corrupt (stream = 1, dts = 1234)."),
-            Some(1)
-        );
-        assert_eq!(
-            stream_kind("  Stream #0:0[0x100]: Video: h264 (High), yuv420p"),
-            Some((0, true))
-        );
-        assert_eq!(
-            stream_kind("  Stream #0:1[0x101](fra): Audio: mp2, 48000 Hz"),
-            Some((1, false))
-        );
+        assert_eq!(glitch_of("[rtp @ 0x9] RTP: missed 3 packets"), Some(super::super::Glitch::Lost));
+        assert_eq!(corrupt_stream("[mpegts @ 0x9] Packet corrupt (stream = 1, dts = 1234)."), Some(1));
+        assert_eq!(stream_kind("  Stream #0:0[0x100]: Video: h264 (High), yuv420p"), Some((0, true)));
+        assert_eq!(stream_kind("  Stream #0:1[0x101](fra): Audio: mp2, 48000 Hz"), Some((1, false)));
         assert_eq!(stream_kind("  Stream #0:2[0x12]: Data: epg"), None);
     }
 

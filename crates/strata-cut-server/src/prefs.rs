@@ -25,10 +25,7 @@ fn read(path: &Path) -> Map<String, Value> {
     crate::paths::read_json(path).unwrap_or_default()
 }
 
-async fn get_display(
-    State(s): State<Shared>,
-    CurrentUser(me): CurrentUser,
-) -> ApiResult<Json<Map<String, Value>>> {
+async fn get_display(State(s): State<Shared>, CurrentUser(me): CurrentUser) -> ApiResult<Json<Map<String, Value>>> {
     let p = path(&s.data_dir, &me.id);
     Ok(Json(blocking(move || read(&p)).await?))
 }
@@ -51,11 +48,7 @@ pub fn merge(prefs: &mut Map<String, Value>, changes: Map<String, Value>) -> Res
     Ok(())
 }
 
-async fn patch_display(
-    State(s): State<Shared>,
-    CurrentUser(me): CurrentUser,
-    Json(changes): Json<Map<String, Value>>,
-) -> ApiResult<StatusCode> {
+async fn patch_display(State(s): State<Shared>, CurrentUser(me): CurrentUser, Json(changes): Json<Map<String, Value>>) -> ApiResult<StatusCode> {
     // One writer at a time.
     static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _g = LOCK.lock().await;
@@ -80,10 +73,7 @@ mod tests {
         let m = |v: Value| v.as_object().unwrap().clone();
         merge(&mut p, m(json!({"a": 1, "b": {"x": true}}))).unwrap();
         merge(&mut p, m(json!({"a": null, "c": "z"}))).unwrap();
-        assert_eq!(
-            Value::Object(p.clone()),
-            json!({"b": {"x": true}, "c": "z"})
-        );
+        assert_eq!(Value::Object(p.clone()), json!({"b": {"x": true}, "c": "z"}));
         assert!(merge(&mut p, m(json!({ "k".repeat(201): 1 }))).is_err());
         assert!(merge(&mut p, m(json!({"big": "x".repeat(300_000)}))).is_err());
     }

@@ -20,6 +20,7 @@ use crate::{
     recorder::Manager,
 };
 
+
 /// The meters of the sources whose levels are asked for.
 pub struct Meters {
     recorders: Arc<Manager>,
@@ -33,10 +34,7 @@ struct Meter {
 impl Meters {
     /// The meters, one for each source received (looked at every few seconds).
     pub fn new(recorders: Arc<Manager>) -> Arc<Meters> {
-        let m = Arc::new(Meters {
-            recorders,
-            all: Mutex::new(HashMap::new()),
-        });
+        let m = Arc::new(Meters { recorders, all: Mutex::new(HashMap::new()) });
         let me = m.clone();
         tokio::spawn(async move {
             loop {
@@ -56,9 +54,7 @@ impl Meters {
         let mut all = self.all.lock().unwrap();
         all.entry(source.to_string())
             .or_insert_with(|| {
-                let m = Arc::new(Meter {
-                    peaks: Mutex::new(Peaks::default()),
-                });
+                let m = Arc::new(Meter { peaks: Mutex::new(Peaks::default()) });
                 tokio::spawn(self.clone().measure(source.to_string(), m.clone()));
                 m
             })
@@ -70,9 +66,7 @@ impl Meters {
     pub fn read(self: &Arc<Self>, source: &str, tracks: usize, t: Option<i64>) -> Vec<Vec<f32>> {
         let m = self.meter(source);
         let p = m.peaks.lock().unwrap();
-        let Some(t) = t.or(p.newest) else {
-            return vec![Vec::new(); tracks];
-        };
+        let Some(t) = t.or(p.newest) else { return vec![Vec::new(); tracks] };
         (0..tracks).map(|k| p.read(k, t)).collect()
     }
 
@@ -80,9 +74,7 @@ impl Meters {
     /// or when a track begins to send.
     async fn measure(self: Arc<Self>, source: String, m: Arc<Meter>) {
         loop {
-            let Some(rec) = self.recorders.get(&source) else {
-                break;
-            };
+            let Some(rec) = self.recorders.get(&source) else { break };
             if !rec.flowing() {
                 tokio::time::sleep(Duration::from_secs(1)).await;
                 continue;
@@ -94,22 +86,12 @@ impl Meters {
             let key = rand_key();
             rec.taps.lock().unwrap().push((key, watch.port));
             let _untap = Untap(rec.clone(), key);
-            let guess = rec
-                .status
-                .lock()
-                .unwrap()
-                .media
-                .as_ref()
-                .map_or(0, |x| x.audio_tracks as usize);
+            let guess = rec.status.lock().unwrap().media.as_ref().map_or(0, |x| x.audio_tracks as usize);
             let picks = wait_picks(&watch, &rec, guess).await;
             let Ok(port) = free_udp() else { continue };
             let segments = in_segments(&rec);
             let mut cmd = Command::new(&self.recorders.ffmpeg);
-            cmd.args(meter_args(&picks, port, segments))
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::piped())
-                .kill_on_drop(true);
+            cmd.args(meter_args(&picks, port, segments)).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).kill_on_drop(true);
             let Ok(mut child) = cmd.spawn() else {
                 tokio::time::sleep(Duration::from_secs(2)).await;
                 continue;
@@ -118,10 +100,7 @@ impl Meters {
             let key = rand_key();
             rec.taps.lock().unwrap().push((key, port));
             let _untap2 = Untap(rec.clone(), key);
-            let mut lines = child
-                .stderr
-                .take()
-                .map(|e| tokio::io::BufReader::new(e).lines());
+            let mut lines = child.stderr.take().map(|e| tokio::io::BufReader::new(e).lines());
             let mut look = tokio::time::interval(Duration::from_secs(1));
             let mut looks = 0u32;
             loop {
@@ -160,23 +139,7 @@ impl Meters {
 fn meter_args(picks: &Picks, port: u16, segments: bool) -> Vec<String> {
     let s = crate::util::strs;
     let wait = if segments { 30_000_000 } else { 5_000_000 };
-    let mut a = s(&[
-        "-hide_banner",
-        "-nostdin",
-        "-nostats",
-        "-loglevel",
-        "info",
-        "-copyts",
-        "-thread_queue_size",
-        "4096",
-        "-analyzeduration",
-        "300000",
-        "-probesize",
-        "1000000",
-        "-f",
-        "mpegts",
-        "-i",
-    ]);
+    let mut a = s(&["-hide_banner", "-nostdin", "-nostats", "-loglevel", "info", "-copyts", "-thread_queue_size", "4096", "-analyzeduration", "300000", "-probesize", "1000000", "-f", "mpegts", "-i"]);
     a.push(format!("udp://127.0.0.1:{port}?fifo_size=250000&overrun_nonfatal=1&buffer_size=16777216&timeout={wait}"));
     for (k, spec) in picks.tracks() {
         a.extend(s(&["-map", &spec, "-vn", "-af"]));
@@ -196,13 +159,7 @@ fn track_of(line: &str) -> Option<usize> {
 /// A measure's timestamp line (`frame:.. pts:<µs> pts_time:..`): (track, ms).
 fn level_moment(line: &str) -> Option<(usize, i64)> {
     let k = track_of(line)?;
-    let us: i64 = line
-        .split_once(" pts:")?
-        .1
-        .split_whitespace()
-        .next()?
-        .parse()
-        .ok()?;
+    let us: i64 = line.split_once(" pts:")?.1.split_whitespace().next()?.parse().ok()?;
     Some((k, us / 1000))
 }
 
@@ -210,17 +167,10 @@ fn level_moment(line: &str) -> Option<(usize, i64)> {
 /// dB; silence at -90).
 fn level_line(line: &str) -> Option<(usize, usize, f32)> {
     let k = track_of(line)?;
-    let (ch, v) = line
-        .split_once("lavfi.astats.")?
-        .1
-        .split_once(".Peak_level=")?;
+    let (ch, v) = line.split_once("lavfi.astats.")?.1.split_once(".Peak_level=")?;
     let ch: usize = ch.parse().ok()?;
     let db = v.trim().parse::<f32>().unwrap_or(-90.0);
-    (1..=64).contains(&ch).then_some((
-        k,
-        ch - 1,
-        if db.is_finite() { db.max(-90.0) } else { -90.0 },
-    ))
+    (1..=64).contains(&ch).then_some((k, ch - 1, if db.is_finite() { db.max(-90.0) } else { -90.0 }))
 }
 
 /// A measure being read: its timestamp (ms), and its channels read so far.
@@ -252,14 +202,9 @@ impl Peaks {
     fn moment(&mut self, track: usize, pts: i64) {
         self.grow(track);
         let (was, ch) = std::mem::replace(&mut self.reading[track], (Some(pts), Vec::new()));
-        let Some(was) = was.filter(|_| !ch.is_empty()) else {
-            return;
-        };
+        let Some(was) = was.filter(|_| !ch.is_empty()) else { return };
         // The timestamps jumped (back, or far ahead): what was kept is of another timeline.
-        if self
-            .newest
-            .is_some_and(|n| was < n - 2_000 || was > n + 20_000)
-        {
+        if self.newest.is_some_and(|n| was < n - 2_000 || was > n + 20_000) {
             self.kept.iter_mut().for_each(VecDeque::clear);
         }
         self.newest = Some(self.newest.map_or(was, |n| n.max(was)));
@@ -282,9 +227,7 @@ impl Peaks {
     /// A track's peaks at the timestamp `t` (ms): the highest of the 0.2 s it plays, each channel
     /// (none measured: none; not measured then: silence).
     fn read(&self, track: usize, t: i64) -> Vec<f32> {
-        let Some(q) = self.kept.get(track) else {
-            return Vec::new();
-        };
+        let Some(q) = self.kept.get(track) else { return Vec::new() };
         let mut p = vec![-90.0f32; q.back().map_or(0, |x| x.1.len())];
         for (at, v) in q.iter().rev() {
             // A measure is of the 0.1 s from its timestamp.
@@ -308,35 +251,12 @@ mod tests {
 
     #[test]
     fn lines_read() {
-        assert_eq!(
-            level_moment("[ametadata@m12 @ 0x5] frame:3    pts:80001450022 pts_time:80001.5"),
-            Some((12, 80_001_450))
-        );
-        assert_eq!(
-            level_line("[ametadata@m3 @ 0x55c1] lavfi.astats.6.Peak_level=-24.5"),
-            Some((3, 5, -24.5))
-        );
-        assert_eq!(
-            level_line("[ametadata@m0 @ 0x55c1] lavfi.astats.1.Peak_level=-inf"),
-            Some((0, 0, -90.0))
-        );
-        assert_eq!(
-            level_line("[ametadata@lv0 @ 0x55c1] lavfi.astats.1.Peak_level=-3"),
-            None
-        );
-        let a = meter_args(
-            &Picks::Known {
-                video: true,
-                tracks: vec![(0, 0x101), (5, 0x106)],
-            },
-            7000,
-            false,
-        );
-        assert!(
-            a.windows(2).any(|w| w == ["-map", "0:i:262"])
-                && a.iter()
-                    .any(|x| x.contains("astats@m5") && x.contains("ametadata@m5"))
-        );
+        assert_eq!(level_moment("[ametadata@m12 @ 0x5] frame:3    pts:80001450022 pts_time:80001.5"), Some((12, 80_001_450)));
+        assert_eq!(level_line("[ametadata@m3 @ 0x55c1] lavfi.astats.6.Peak_level=-24.5"), Some((3, 5, -24.5)));
+        assert_eq!(level_line("[ametadata@m0 @ 0x55c1] lavfi.astats.1.Peak_level=-inf"), Some((0, 0, -90.0)));
+        assert_eq!(level_line("[ametadata@lv0 @ 0x55c1] lavfi.astats.1.Peak_level=-3"), None);
+        let a = meter_args(&Picks::Known { video: true, tracks: vec![(0, 0x101), (5, 0x106)] }, 7000, false);
+        assert!(a.windows(2).any(|w| w == ["-map", "0:i:262"]) && a.iter().any(|x| x.contains("astats@m5") && x.contains("ametadata@m5")));
     }
 
     #[test]
@@ -352,10 +272,7 @@ mod tests {
         p.moment(1, 1400);
         assert_eq!(p.read(0, 1300), Vec::<f32>::new());
         // At 1250: the highest of 1100 and 1200 (the 1300 one plays from 1300).
-        assert_eq!(
-            p.read(1, 1250),
-            vec![-40.0, -39.0, -38.0, -37.0, -36.0, -35.0]
-        );
+        assert_eq!(p.read(1, 1250), vec![-40.0, -39.0, -38.0, -37.0, -36.0, -35.0]);
         assert_eq!(p.newest, Some(1300));
         // Long after, or before: silent, its channels kept.
         assert_eq!(p.read(1, 60_000), vec![-90.0; 6]);

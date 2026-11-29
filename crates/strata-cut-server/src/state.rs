@@ -29,8 +29,7 @@ pub struct AppState {
 impl AppState {
     /// Tells every client that a list changed: `{"type":"changed","what":…}`.
     pub fn changed(&self, what: &str) {
-        self.events
-            .send(Audience::All, json!({"type": "changed", "what": what}));
+        self.events.send(Audience::All, json!({"type": "changed", "what": what}));
     }
 
     /// The app's lists, added to the WebSocket `hello`: `recorders`, `status`, `jobs`.
@@ -68,15 +67,10 @@ pub struct Events {
 
 impl Events {
     pub fn new(capacity: usize) -> Self {
-        Self {
-            tx: broadcast::channel(capacity).0,
-        }
+        Self { tx: broadcast::channel(capacity).0 }
     }
     pub fn send(&self, audience: Audience, value: Value) {
-        let _ = self.tx.send(Event {
-            audience,
-            json: value.to_string().into(),
-        });
+        let _ = self.tx.send(Event { audience, json: value.to_string().into() });
     }
     pub fn subscribe(&self) -> broadcast::Receiver<Event> {
         self.tx.subscribe()

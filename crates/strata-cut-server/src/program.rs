@@ -64,11 +64,7 @@ impl Route {
 /// both at `gain` (dB).
 pub fn matrix(route: Route, split: bool, gain: f64, left: f64, right: f64) -> [f64; 4] {
     let db = |v: f64| 10f64.powf(v / 20.0);
-    let (l, r) = if split && route.both() {
-        (db(left), db(right))
-    } else {
-        (db(gain), db(gain))
-    };
+    let (l, r) = if split && route.both() { (db(left), db(right)) } else { (db(gain), db(gain)) };
     match route {
         Route::Stereo => [l, 0.0, 0.0, r],
         Route::Left => [l, 0.0, l, 0.0],
@@ -94,14 +90,7 @@ pub struct Track {
 
 impl Default for Track {
     fn default() -> Self {
-        Track {
-            on: true,
-            gain: 0.0,
-            route: Route::Stereo,
-            split: false,
-            gain_l: 0.0,
-            gain_r: 0.0,
-        }
+        Track { on: true, gain: 0.0, route: Route::Stereo, split: false, gain_l: 0.0, gain_r: 0.0 }
     }
 }
 
@@ -166,22 +155,7 @@ impl Program {
             return Err("the channels are lr, l, r or mono".into());
         }
         let ok = |v: f64| v.is_finite();
-        if ![
-            self.x,
-            self.y,
-            self.size,
-            self.opacity,
-            self.master,
-            self.fade_secs,
-            self.overlay_fade_secs,
-        ]
-        .into_iter()
-        .all(ok)
-            || self
-                .tracks
-                .iter()
-                .any(|t| ![t.gain, t.gain_l, t.gain_r].into_iter().all(ok))
-        {
+        if ![self.x, self.y, self.size, self.opacity, self.master, self.fade_secs, self.overlay_fade_secs].into_iter().all(ok) || self.tracks.iter().any(|t| ![t.gain, t.gain_l, t.gain_r].into_iter().all(ok)) {
             return Err("a value is not a number".into());
         }
         self.master = self.master.clamp(-40.0, 12.0);
@@ -203,28 +177,16 @@ impl Program {
     }
 
     pub(crate) fn track(&self, k: usize) -> Track {
-        self.tracks.get(k).cloned().unwrap_or(Track {
-            on: k == 0,
-            ..Default::default()
-        })
+        self.tracks.get(k).cloned().unwrap_or(Track { on: k == 0, ..Default::default() })
     }
 
     /// The overlay's opacity on air (0 when it is not).
     pub(crate) fn overlay_alpha(&self) -> f64 {
-        if self.overlay_on && self.overlay.is_some() {
-            self.opacity / 100.0
-        } else {
-            0.0
-        }
+        if self.overlay_on && self.overlay.is_some() { self.opacity / 100.0 } else { 0.0 }
     }
 
     pub(crate) fn overlay_look(&self) -> (Option<&String>, u64, u64, u64) {
-        (
-            self.overlay.as_ref(),
-            (self.x * 10_000.0) as u64,
-            (self.y * 10_000.0) as u64,
-            (self.size * 100.0) as u64,
-        )
+        (self.overlay.as_ref(), (self.x * 10_000.0) as u64, (self.y * 10_000.0) as u64, (self.size * 100.0) as u64)
     }
 }
 
@@ -245,24 +207,11 @@ impl Shape {
         let m = st.media.as_ref();
         let even = |v: u32| v & !1;
         Shape {
-            w: m.map(|m| even(m.width))
-                .filter(|w| (64..=4096).contains(w))
-                .unwrap_or(1920),
-            h: m.map(|m| even(m.height))
-                .filter(|h| (64..=2160).contains(h))
-                .unwrap_or(1080),
-            rate: m
-                .filter(|m| m.fps_den > 0 && (10.0..=61.0).contains(&m.fps()))
-                .map_or(Rate { num: 25, den: 1 }, |m| Rate {
-                    num: m.fps_num,
-                    den: m.fps_den,
-                }),
+            w: m.map(|m| even(m.width)).filter(|w| (64..=4096).contains(w)).unwrap_or(1920),
+            h: m.map(|m| even(m.height)).filter(|h| (64..=2160).contains(h)).unwrap_or(1080),
+            rate: m.filter(|m| m.fps_den > 0 && (10.0..=61.0).contains(&m.fps())).map_or(Rate { num: 25, den: 1 }, |m| Rate { num: m.fps_num, den: m.fps_den }),
             tracks: m.map(|m| m.audio_tracks as usize).unwrap_or(1).min(TRACKS),
-            kbps: if st.bitrate > 0 {
-                ((st.bitrate / 1000) as u32).clamp(4000, 12000)
-            } else {
-                8000
-            },
+            kbps: if st.bitrate > 0 { ((st.bitrate / 1000) as u32).clamp(4000, 12000) } else { 8000 },
         }
     }
     /// The bytes of one raw picture (YUVA 4:2:0).
@@ -295,26 +244,13 @@ fn default_slate(dir: &Path, name: &str, w: u32, h: u32) -> (Vec<String>, String
     let small = (wf * 0.017).round().max(10.0);
     let gap = hf * 0.045;
     // The phrase in spaced capitals; the rules around it (the same width each side: it stays centred).
-    let spaced = "LE DIRECT REPREND DANS UN INSTANT"
-        .split(' ')
-        .map(|word| {
-            word.chars()
-                .map(String::from)
-                .collect::<Vec<_>>()
-                .join("\u{2009}")
-        })
-        .collect::<Vec<_>>()
-        .join("   ");
+    let spaced = "LE DIRECT REPREND DANS UN INSTANT".split(' ').map(|word| word.chars().map(String::from).collect::<Vec<_>>().join("\u{2009}")).collect::<Vec<_>>().join("   ");
     let rule = "\u{2500}".repeat(7);
     let mut files = Vec::new();
     let mut file = |text: &str| {
         let f = dir.join(format!("program-{}.txt", rand_key()));
         let _ = std::fs::write(&f, text);
-        let s = f
-            .to_string_lossy()
-            .replace('\\', "/")
-            .replace(':', "\\\\:")
-            .replace('\'', "");
+        let s = f.to_string_lossy().replace('\\', "/").replace(':', "\\\\:").replace('\'', "");
         files.push(f);
         s
     };
@@ -328,38 +264,15 @@ fn default_slate(dir: &Path, name: &str, w: u32, h: u32) -> (Vec<String>, String
     let step = wf * 0.021;
     // The bold one by its file (a font's name cannot say its weight to FFmpeg); else the regular one.
     let regular = "font='DejaVu Sans'".to_string();
-    let bold = Some(Path::new(BOLD)).filter(|p| p.is_file()).map_or_else(
-        || regular.clone(),
-        |p| format!("fontfile='{}'", p.display()),
-    );
-    let text = |f: &str, font: &str, color: &str, size: f64, x: &str, y: f64| {
-        format!("drawtext=textfile='{f}':{font}:fontcolor={color}:fontsize={size}:x={x}:y={y:.0}")
-    };
+    let bold = Some(Path::new(BOLD)).filter(|p| p.is_file()).map_or_else(|| regular.clone(), |p| format!("fontfile='{}'", p.display()));
+    let text = |f: &str, font: &str, color: &str, size: f64, x: &str, y: f64| format!("drawtext=textfile='{f}':{font}:fontcolor={color}:fontsize={size}:x={x}:y={y:.0}");
     let filter = [
         text(&ruled, &regular, "0x3a4058", small, "(w-tw)/2", py),
         text(&phrase, &regular, "0x9aa1bb", small, "(w-tw)/2", py),
-        format!(
-            "{}:text_align=C:line_spacing={:.0}",
-            text(&named, &bold, "white", size, "(w-tw)/2", top),
-            line_h - size
-        ),
-        text(
-            &dot,
-            &regular,
-            "0x8fa3ff@0.9",
-            ds,
-            &format!("(w-tw)/2-{step:.0}"),
-            dy,
-        ),
+        format!("{}:text_align=C:line_spacing={:.0}", text(&named, &bold, "white", size, "(w-tw)/2", top), line_h - size),
+        text(&dot, &regular, "0x8fa3ff@0.9", ds, &format!("(w-tw)/2-{step:.0}"), dy),
         text(&dot, &regular, "0x8fa3ff@0.55", ds, "(w-tw)/2", dy),
-        text(
-            &dot,
-            &regular,
-            "0x8fa3ff@0.25",
-            ds,
-            &format!("(w-tw)/2+{step:.0}"),
-            dy,
-        ),
+        text(&dot, &regular, "0x8fa3ff@0.25", ds, &format!("(w-tw)/2+{step:.0}"), dy),
     ]
     .join(",");
     let input = ["-f", "lavfi", "-i", &format!("gradients=s={w}x{h}:c0=0x111420:c1=0x07080d:x0=0:y0=0:x1=0:y1={h}:nb_colors=2:speed=0.00001")].map(String::from).to_vec();
@@ -380,9 +293,7 @@ fn name_lines(name: &str) -> Vec<String> {
     let mut first = String::new();
     let mut rest = Vec::new();
     for word in name.split_whitespace() {
-        if rest.is_empty()
-            && first.chars().count() + word.chars().count() + usize::from(!first.is_empty()) <= TWO
-        {
+        if rest.is_empty() && first.chars().count() + word.chars().count() + usize::from(!first.is_empty()) <= TWO {
             if !first.is_empty() {
                 first.push(' ');
             }
@@ -398,11 +309,7 @@ fn name_lines(name: &str) -> Vec<String> {
         return vec![all[..TWO].iter().collect(), cut(&second, TWO)];
     }
     let second = rest.join(" ");
-    if second.is_empty() {
-        vec![first]
-    } else {
-        vec![first, cut(&second, TWO)]
-    }
+    if second.is_empty() { vec![first] } else { vec![first, cut(&second, TWO)] }
 }
 
 /// A text cut to `n` characters, an ellipsis ending it when cut.
@@ -417,37 +324,13 @@ fn cut(s: &str, n: usize) -> String {
 /// A raw picture made by FFmpeg (one frame, YUVA 4:2:0), or none.
 async fn render(ffmpeg: &str, input: &[String], filter: &str, sh: &Shape) -> Option<Vec<u8>> {
     let mut cmd = Command::new(ffmpeg);
-    cmd.args(["-hide_banner", "-nostdin", "-loglevel", "error"])
-        .args(input)
-        .args([
-            "-vf",
-            filter,
-            "-frames:v",
-            "1",
-            "-f",
-            "rawvideo",
-            "-pix_fmt",
-            "yuva420p",
-            "-",
-        ]);
-    cmd.stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-    let out = tokio::time::timeout(Duration::from_secs(20), cmd.output())
-        .await
-        .ok()?
-        .ok()?;
+    cmd.args(["-hide_banner", "-nostdin", "-loglevel", "error"]).args(input).args(["-vf", filter, "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "yuva420p", "-"]);
+    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+    let out = tokio::time::timeout(Duration::from_secs(20), cmd.output()).await.ok()?.ok()?;
     if out.stdout.len() == sh.frame_bytes() {
         Some(out.stdout)
     } else {
-        tracing::warn!(
-            "programme: a picture was not made: {}",
-            String::from_utf8_lossy(&out.stderr)
-                .lines()
-                .last()
-                .unwrap_or("")
-        );
+        tracing::warn!("programme: a picture was not made: {}", String::from_utf8_lossy(&out.stderr).lines().last().unwrap_or(""));
         None
     }
 }
@@ -527,10 +410,7 @@ impl Drop for Ended {
     fn drop(&mut self) {
         self.2.ended.store(true, Ordering::Relaxed);
         let mut running = self.0.running.lock().unwrap();
-        if running
-            .get(&self.1)
-            .is_some_and(|x| Arc::ptr_eq(x, &self.2))
-        {
+        if running.get(&self.1).is_some_and(|x| Arc::ptr_eq(x, &self.2)) {
             running.remove(&self.1);
         }
     }
@@ -554,23 +434,11 @@ impl Programs {
     pub fn start(data_dir: &Path, recorders: Arc<Manager>, events: Events) -> Arc<Programs> {
         let all = crate::paths::read_json(&path(data_dir)).unwrap_or_default();
         let meters = Meters::new(recorders.clone());
-        Arc::new(Programs {
-            data_dir: data_dir.to_path_buf(),
-            recorders,
-            events,
-            all: Mutex::new(all),
-            running: Mutex::new(HashMap::new()),
-            meters,
-        })
+        Arc::new(Programs { data_dir: data_dir.to_path_buf(), recorders, events, all: Mutex::new(all), running: Mutex::new(HashMap::new()), meters })
     }
 
     pub fn get(&self, source: &str) -> Program {
-        self.all
-            .lock()
-            .unwrap()
-            .get(source)
-            .cloned()
-            .unwrap_or_default()
+        self.all.lock().unwrap().get(source).cloned().unwrap_or_default()
     }
 
     pub fn is_running(&self, source: &str) -> bool {
@@ -583,14 +451,12 @@ impl Programs {
             // Written while held: two changes at once are saved in the order they were made.
             let mut all = self.all.lock().unwrap();
             all.insert(source.to_string(), p.clone());
-            crate::paths::write_json(&path(&self.data_dir), &*all, false)
-                .map_err(|e| e.to_string())?;
+            crate::paths::write_json(&path(&self.data_dir), &*all, false).map_err(|e| e.to_string())?;
         }
         if let Some(r) = self.running.lock().unwrap().get(source) {
             let _ = r.tx.send(Change { program: p, fade });
         }
-        self.events
-            .send(Audience::All, json!({"type": "changed", "what": "program"}));
+        self.events.send(Audience::All, json!({"type": "changed", "what": "program"}));
         Ok(())
     }
 
@@ -632,12 +498,7 @@ impl Programs {
 
     /// Made while it is wanted: the mixer and the encoder from the first live to the last, the
     /// decoder as long as the source comes.
-    async fn run(
-        self: Arc<Self>,
-        source: String,
-        r: Arc<Runner>,
-        mut rx: mpsc::UnboundedReceiver<Change>,
-    ) {
+    async fn run(self: Arc<Self>, source: String, r: Arc<Runner>, mut rx: mpsc::UnboundedReceiver<Change>) {
         let _ended = Ended(self.clone(), source.clone(), r.clone());
         let mut stop = r.stop.subscribe();
         let ffmpeg = self.recorders.ffmpeg.clone();
@@ -647,12 +508,8 @@ impl Programs {
             if *stop.borrow() {
                 return;
             }
-            let Some(rec) = self.recorders.get(&source) else {
-                return;
-            };
-            if (rec.flowing() && rec.status.lock().unwrap().media.is_some())
-                || since.elapsed() > Duration::from_secs(20)
-            {
+            let Some(rec) = self.recorders.get(&source) else { return };
+            if (rec.flowing() && rec.status.lock().unwrap().media.is_some()) || since.elapsed() > Duration::from_secs(20) {
                 break;
             }
             tokio::select! {
@@ -660,42 +517,20 @@ impl Programs {
                 _ = stop.changed() => {}
             }
         }
-        let Some(rec) = self.recorders.get(&source) else {
-            return;
-        };
+        let Some(rec) = self.recorders.get(&source) else { return };
         let (sh, name) = (Shape::of(&rec), rec.config().name);
         r.at_stage("making its pictures");
         let mut p = self.get(&source);
-        let pics = Arc::new(Mutex::new(Pics {
-            image: Arc::new(self.image(&ffmpeg, &p, &sh, &name).await),
-            overlay: Arc::new(self.overlay(&ffmpeg, &p, &sh).await),
-            overlay_was: Arc::new(Vec::new()),
-        }));
+        let pics = Arc::new(Mutex::new(Pics { image: Arc::new(self.image(&ffmpeg, &p, &sh, &name).await), overlay: Arc::new(self.overlay(&ffmpeg, &p, &sh).await), overlay_was: Arc::new(Vec::new()) }));
         // The delay a picture is played after its coming: a source in segments (HLS, the web) comes
         // a segment at a time.
-        let delay = if crate::engine::in_segments(&rec) {
-            10
-        } else {
-            1
-        };
+        let delay = if crate::engine::in_segments(&rec) { 10 } else { 1 };
         let inputs = Arc::new(Inputs::new(sh.rate, delay));
         let sink = Arc::new(Mutex::new(None));
         let done = Arc::new(AtomicBool::new(false));
         let _end = Ends(done.clone());
         let (changes, crx) = std::sync::mpsc::channel();
-        if let Err(e) = (Mixer {
-            source: source.clone(),
-            shape: sh,
-            program: p.clone(),
-            inputs: inputs.clone(),
-            pics: pics.clone(),
-            changes: crx,
-            sink: sink.clone(),
-            done: done.clone(),
-            pictured: r.pictured.clone(),
-        })
-        .spawn()
-        {
+        if let Err(e) = (Mixer { source: source.clone(), shape: sh, program: p.clone(), inputs: inputs.clone(), pics: pics.clone(), changes: crx, sink: sink.clone(), done: done.clone(), pictured: r.pictured.clone() }).spawn() {
             *r.failed.lock().unwrap() = e.to_string();
             return;
         }
@@ -730,25 +565,20 @@ impl Programs {
         // Still none after a minute while the source comes: made again (the lives take the new
         // one), as stopping and starting the live again does.
         {
-            let (r, name, mut stop, rec) =
-                (r.clone(), name.clone(), r.stop.subscribe(), rec.clone());
+            let (r, name, mut stop, rec) = (r.clone(), name.clone(), r.stop.subscribe(), rec.clone());
             tokio::spawn(async move {
                 let since = Instant::now();
                 let mut warned = false;
                 loop {
                     if r.pictured() {
-                        tracing::info!(
-                            "programme of {name}: the source's first picture ({:.1} s)",
-                            since.elapsed().as_secs_f64()
-                        );
+                        tracing::info!("programme of {name}: the source's first picture ({:.1} s)", since.elapsed().as_secs_f64());
                         return;
                     }
                     if !warned && since.elapsed() > Duration::from_secs(40) {
                         warned = true;
                         tracing::warn!("programme of {name}: no picture of the source after 40 s ({}; {} pictures decoded; the programme {})", r.stage(), inputs.came(), if r.flowing() { "comes out" } else { "does not come out" });
                     }
-                    let comes = rec.state() == crate::recorder::State::Recording
-                        && now_ms() - rec.last_packet.load(Ordering::Relaxed) < 15_000;
+                    let comes = rec.state() == crate::recorder::State::Recording && now_ms() - rec.last_packet.load(Ordering::Relaxed) < 15_000;
                     if since.elapsed() > Duration::from_secs(60) && comes {
                         tracing::warn!("programme of {name}: no picture of the source after 60 s while it comes ({}; {} pictures decoded): made again", r.stage(), inputs.came());
                         let _ = r.stop.send(true);
@@ -761,14 +591,7 @@ impl Programs {
                 }
             });
         }
-        tracing::info!(
-            "programme of {name}: made ({}x{}, {}/{} fps, {} kb/s)",
-            sh.w,
-            sh.h,
-            sh.rate.num,
-            sh.rate.den,
-            sh.kbps
-        );
+        tracing::info!("programme of {name}: made ({}x{}, {}/{} fps, {} kb/s)", sh.w, sh.h, sh.rate.num, sh.rate.den, sh.kbps);
         loop {
             tokio::select! {
                 _ = stop.changed() => break,
@@ -797,10 +620,7 @@ impl Programs {
 
     /// The image, at the programme's size: the one chosen, else the source's name on a dark picture.
     async fn image(&self, ffmpeg: &str, p: &Program, sh: &Shape, name: &str) -> Vec<u8> {
-        let file = p
-            .image
-            .as_deref()
-            .and_then(|id| crate::slates::file_of(&self.data_dir, id));
+        let file = p.image.as_deref().and_then(|id| crate::slates::file_of(&self.data_dir, id));
         self.picture(ffmpeg, file.as_deref(), sh, name).await
     }
 
@@ -826,20 +646,8 @@ impl Programs {
 
     /// The overlay placed on a transparent picture of the programme's size.
     async fn overlay(&self, ffmpeg: &str, p: &Program, sh: &Shape) -> Vec<u8> {
-        let made = match p
-            .overlay
-            .as_deref()
-            .and_then(|id| crate::slates::file_of(&self.data_dir, id))
-        {
-            Some(file) => {
-                render(
-                    ffmpeg,
-                    &["-i".to_string(), file.to_string_lossy().into_owned()],
-                    &overlay_filter(p, sh),
-                    sh,
-                )
-                .await
-            }
+        let made = match p.overlay.as_deref().and_then(|id| crate::slates::file_of(&self.data_dir, id)) {
+            Some(file) => render(ffmpeg, &["-i".to_string(), file.to_string_lossy().into_owned()], &overlay_filter(p, sh), sh).await,
             None => None,
         };
         made.unwrap_or_else(|| plain(sh, false))
@@ -855,52 +663,22 @@ pub fn routes() -> Router<Shared> {
         .route("/api/program/{source}/levels", get(levels))
 }
 
-async fn read(
-    State(s): State<Shared>,
-    CurrentUser(me): CurrentUser,
-    UrlPath(source): UrlPath<String>,
-) -> ApiResult<Json<Value>> {
+async fn read(State(s): State<Shared>, CurrentUser(me): CurrentUser, UrlPath(source): UrlPath<String>) -> ApiResult<Json<Value>> {
     require(me.can("stream.access"))?;
-    let rec = s
-        .recorders
-        .get(&source)
-        .ok_or_else(|| not_found("recorder"))?;
+    let rec = s.recorders.get(&source).ok_or_else(|| not_found("recorder"))?;
     let programs = &s.streams.programs;
     // Each track's language and kind (as the stream says them).
-    let (langs, kinds) = rec
-        .status
-        .lock()
-        .unwrap()
-        .media
-        .as_ref()
-        .map(|m| {
-            let at = |v: &Vec<String>, k: usize| v.get(k).cloned().unwrap_or_default();
-            (
-                (0..m.audio_tracks as usize)
-                    .map(|k| at(&m.audio_langs, k))
-                    .collect::<Vec<_>>(),
-                (0..m.audio_tracks as usize)
-                    .map(|k| at(&m.audio_kinds, k))
-                    .collect::<Vec<_>>(),
-            )
-        })
-        .unwrap_or_default();
-    Ok(Json(
-        json!({ "program": programs.get(&source), "tracks": langs, "kinds": kinds, "running": programs.is_running(&source) }),
-    ))
+    let (langs, kinds) = rec.status.lock().unwrap().media.as_ref().map(|m| {
+        let at = |v: &Vec<String>, k: usize| v.get(k).cloned().unwrap_or_default();
+        ((0..m.audio_tracks as usize).map(|k| at(&m.audio_langs, k)).collect::<Vec<_>>(), (0..m.audio_tracks as usize).map(|k| at(&m.audio_kinds, k)).collect::<Vec<_>>())
+    }).unwrap_or_default();
+    Ok(Json(json!({ "program": programs.get(&source), "tracks": langs, "kinds": kinds, "running": programs.is_running(&source) })))
 }
 
 /// The settings (not what is on air, nor where the overlay is: CUT and AUTO say that).
-async fn write(
-    State(s): State<Shared>,
-    CurrentUser(me): CurrentUser,
-    UrlPath(source): UrlPath<String>,
-    Json(mut p): Json<Program>,
-) -> ApiResult<Json<Value>> {
+async fn write(State(s): State<Shared>, CurrentUser(me): CurrentUser, UrlPath(source): UrlPath<String>, Json(mut p): Json<Program>) -> ApiResult<Json<Value>> {
     require(me.can("stream.mixer"))?;
-    s.recorders
-        .get(&source)
-        .ok_or_else(|| not_found("recorder"))?;
+    s.recorders.get(&source).ok_or_else(|| not_found("recorder"))?;
     p.normalize().map_err(bad)?;
     let programs = &s.streams.programs;
     let now = programs.get(&source);
@@ -936,17 +714,9 @@ struct OverlayAt {
     size: f64,
 }
 
-async fn take(
-    State(s): State<Shared>,
-    CurrentUser(me): CurrentUser,
-    UrlPath(source): UrlPath<String>,
-    Json(t): Json<Take>,
-) -> ApiResult<Json<Value>> {
+async fn take(State(s): State<Shared>, CurrentUser(me): CurrentUser, UrlPath(source): UrlPath<String>, Json(t): Json<Take>) -> ApiResult<Json<Value>> {
     require(me.can("stream.mixer"))?;
-    let rec = s
-        .recorders
-        .get(&source)
-        .ok_or_else(|| not_found("recorder"))?;
+    let rec = s.recorders.get(&source).ok_or_else(|| not_found("recorder"))?;
     let programs = &s.streams.programs;
     let was = programs.get(&source);
     let mut p = was.clone();
@@ -962,13 +732,7 @@ async fn take(
             _ => p.fade_secs,
         };
         programs.put(&source, p.clone(), secs).map_err(bad)?;
-        tracing::info!(
-            "{} passes {}{} on air for {}",
-            me.username,
-            if t.image { "the image" } else { "the source" },
-            if p.overlay_on { " and the overlay" } else { "" },
-            rec.config().name
-        );
+        tracing::info!("{} passes {}{} on air for {}", me.username, if t.image { "the image" } else { "the source" }, if p.overlay_on { " and the overlay" } else { "" }, rec.config().name);
     }
     Ok(Json(json!(p)))
 }
@@ -981,27 +745,11 @@ struct At {
 
 /// Each sound track's peaks, each of its channels (dB, -90: silence; none yet: none), of the frame
 /// the page shows (it plays some seconds behind the source): by that frame's own timestamp.
-async fn levels(
-    State(s): State<Shared>,
-    CurrentUser(me): CurrentUser,
-    UrlPath(source): UrlPath<String>,
-    axum::extract::Query(q): axum::extract::Query<At>,
-) -> ApiResult<Json<Value>> {
+async fn levels(State(s): State<Shared>, CurrentUser(me): CurrentUser, UrlPath(source): UrlPath<String>, axum::extract::Query(q): axum::extract::Query<At>) -> ApiResult<Json<Value>> {
     require(me.can("stream.access"))?;
-    let rec = s
-        .recorders
-        .get(&source)
-        .ok_or_else(|| not_found("recorder"))?;
-    let n = rec
-        .status
-        .lock()
-        .unwrap()
-        .media
-        .as_ref()
-        .map_or(0, |m| m.audio_tracks as usize);
-    Ok(Json(
-        json!({ "tracks": s.streams.programs.meters.read(&source, n, q.t) }),
-    ))
+    let rec = s.recorders.get(&source).ok_or_else(|| not_found("recorder"))?;
+    let n = rec.status.lock().unwrap().media.as_ref().map_or(0, |m| m.audio_tracks as usize);
+    Ok(Json(json!({ "tracks": s.streams.programs.meters.read(&source, n, q.t) })))
 }
 
 #[cfg(test)]
@@ -1009,46 +757,22 @@ mod tests {
     use super::*;
 
     fn shape(tracks: usize) -> Shape {
-        Shape {
-            w: 1920,
-            h: 1080,
-            rate: Rate { num: 25, den: 1 },
-            tracks,
-            kbps: 8000,
-        }
+        Shape { w: 1920, h: 1080, rate: Rate { num: 25, den: 1 }, tracks, kbps: 8000 }
     }
 
     #[test]
     fn default_slate_is_made() {
         // FFmpeg there (a build server may lack it): the picture made, kept where SC_SLATE_PNG says.
-        if std::process::Command::new("ffmpeg")
-            .arg("-version")
-            .output()
-            .is_err()
-        {
+        if std::process::Command::new("ffmpeg").arg("-version").output().is_err() {
             return;
         }
         let dir = std::env::temp_dir().join(format!("slate-{}", rand_key()));
         std::fs::create_dir_all(&dir).unwrap();
-        for (k, name) in ["France Inter", "Assemblée nationale — séance publique"]
-            .iter()
-            .enumerate()
-        {
+        for (k, name) in ["France Inter", "Assemblée nationale — séance publique"].iter().enumerate() {
             let (input, filter, files) = default_slate(&dir, name, 1920, 1080);
-            let out = std::env::var("SC_SLATE_PNG")
-                .map(|p| format!("{p}-{k}.png"))
-                .unwrap_or_else(|_| dir.join("s.png").to_string_lossy().into_owned());
-            let st = std::process::Command::new("ffmpeg")
-                .args(["-hide_banner", "-loglevel", "error", "-y"])
-                .args(&input)
-                .args(["-vf", &filter, "-frames:v", "1", &out])
-                .output()
-                .unwrap();
-            assert!(
-                st.status.success(),
-                "{}",
-                String::from_utf8_lossy(&st.stderr)
-            );
+            let out = std::env::var("SC_SLATE_PNG").map(|p| format!("{p}-{k}.png")).unwrap_or_else(|_| dir.join("s.png").to_string_lossy().into_owned());
+            let st = std::process::Command::new("ffmpeg").args(["-hide_banner", "-loglevel", "error", "-y"]).args(&input).args(["-vf", &filter, "-frames:v", "1", &out]).output().unwrap();
+            assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
             for f in files {
                 let _ = std::fs::remove_file(f);
             }
@@ -1059,10 +783,7 @@ mod tests {
     #[test]
     fn names_on_two_lines_at_most() {
         assert_eq!(name_lines("France Inter"), vec!["France Inter"]);
-        assert_eq!(
-            name_lines("Assemblée nationale — séance publique"),
-            vec!["Assemblée nationale —", "séance publique"]
-        );
+        assert_eq!(name_lines("Assemblée nationale — séance publique"), vec!["Assemblée nationale —", "séance publique"]);
         let l = name_lines("Une source au nom vraiment beaucoup trop long pour tenir");
         assert_eq!(l.len(), 2);
         assert!(l[1].ends_with('…') && l[1].chars().count() <= 23);
@@ -1071,13 +792,7 @@ mod tests {
 
     #[test]
     fn normalized() {
-        let mut p = Program {
-            x: 3.0,
-            y: -1.0,
-            size: 500.0,
-            channels: "lr".into(),
-            ..Default::default()
-        };
+        let mut p = Program { x: 3.0, y: -1.0, size: 500.0, channels: "lr".into(), ..Default::default() };
         p.normalize().unwrap();
         assert_eq!((p.x, p.y, p.size), (1.0, 0.0, 100.0));
         p.channels = "x".into();
@@ -1089,70 +804,24 @@ mod tests {
 
     #[test]
     fn another_overlay_is_not_on_air() {
-        let now = Program {
-            overlay: Some("a".into()),
-            overlay_on: true,
-            ..Program::default()
-        };
-        assert!(kept_on(
-            &now,
-            &Program {
-                overlay: Some("a".into()),
-                ..now.clone()
-            }
-        ));
-        assert!(!kept_on(
-            &now,
-            &Program {
-                overlay: Some("b".into()),
-                ..now.clone()
-            }
-        ));
-        assert!(!kept_on(
-            &now,
-            &Program {
-                overlay: None,
-                ..now.clone()
-            }
-        ));
-        assert!(!kept_on(
-            &Program {
-                overlay_on: false,
-                ..now.clone()
-            },
-            &now
-        ));
+        let now = Program { overlay: Some("a".into()), overlay_on: true, ..Program::default() };
+        assert!(kept_on(&now, &Program { overlay: Some("a".into()), ..now.clone() }));
+        assert!(!kept_on(&now, &Program { overlay: Some("b".into()), ..now.clone() }));
+        assert!(!kept_on(&now, &Program { overlay: None, ..now.clone() }));
+        assert!(!kept_on(&Program { overlay_on: false, ..now.clone() }, &now));
     }
 
     #[test]
     fn overlay_places() {
-        let p = Program {
-            size: 20.0,
-            x: 0.5,
-            y: 0.25,
-            ..Default::default()
-        };
+        let p = Program { size: 20.0, x: 0.5, y: 0.25, ..Default::default() };
         let f = overlay_filter(&p, &shape(1));
-        assert!(
-            f.contains("scale=w=384:h=1080")
-                && f.contains("pad=1920:1080:min(960\\,ow-iw):min(270\\,oh-ih):color=black@0"),
-            "{f}"
-        );
+        assert!(f.contains("scale=w=384:h=1080") && f.contains("pad=1920:1080:min(960\\,ow-iw):min(270\\,oh-ih):color=black@0"), "{f}");
     }
 
     #[test]
     fn plain_pictures() {
-        let sh = Shape {
-            w: 4,
-            h: 2,
-            rate: Rate { num: 25, den: 1 },
-            tracks: 0,
-            kbps: 1,
-        };
-        assert_eq!(
-            plain(&sh, false),
-            vec![16, 16, 16, 16, 16, 16, 16, 16, 128, 128, 128, 128, 0, 0, 0, 0, 0, 0, 0, 0]
-        );
+        let sh = Shape { w: 4, h: 2, rate: Rate { num: 25, den: 1 }, tracks: 0, kbps: 1 };
+        assert_eq!(plain(&sh, false), vec![16, 16, 16, 16, 16, 16, 16, 16, 128, 128, 128, 128, 0, 0, 0, 0, 0, 0, 0, 0]);
         assert_eq!(plain(&sh, true).len(), sh.frame_bytes());
     }
 }

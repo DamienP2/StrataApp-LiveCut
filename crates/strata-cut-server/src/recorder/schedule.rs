@@ -4,7 +4,10 @@
 use jiff::{civil, tz::TimeZone, Timestamp};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::{path::PathBuf, sync::Mutex};
+use std::{
+    path::PathBuf,
+    sync::Mutex,
+};
 
 /// A slot of a recorder's programme.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
@@ -56,9 +59,7 @@ impl Slot {
         if self.recorder.is_empty() {
             return Err("choose the recorder".into());
         }
-        let (Some(s), Some(e)) = (hm(&self.start), hm(&self.end)) else {
-            return Err("the times are written hh:mm".into());
-        };
+        let (Some(s), Some(e)) = (hm(&self.start), hm(&self.end)) else { return Err("the times are written hh:mm".into()) };
         if s == e {
             return Err("the end is the same as the start".into());
         }
@@ -77,47 +78,24 @@ impl Slot {
 
     /// The occurrences that record, overlapping [from, to) in ms (none while paused).
     pub fn occurrences(&self, tz: &TimeZone, from: i64, to: i64) -> Vec<(i64, i64)> {
-        if self.enabled {
-            self.times(tz, from, to)
-        } else {
-            Vec::new()
-        }
+        if self.enabled { self.times(tz, from, to) } else { Vec::new() }
     }
 
     /// Its times overlapping [from, to) in ms, in the time zone `tz`, paused or not (the interface).
     pub fn times(&self, tz: &TimeZone, from: i64, to: i64) -> Vec<(i64, i64)> {
         let mut out = Vec::new();
-        let (Some((sh, sm)), Some((eh, em))) = (hm(&self.start), hm(&self.end)) else {
-            return out;
-        };
-        let day = |ms: i64| {
-            Timestamp::from_millisecond(ms)
-                .ok()
-                .map(|t| t.to_zoned(tz.clone()).date())
-        };
-        let (Some(mut d), Some(last)) = (day(from - 86_400_000), day(to)) else {
-            return out;
-        };
+        let (Some((sh, sm)), Some((eh, em))) = (hm(&self.start), hm(&self.end)) else { return out };
+        let day = |ms: i64| Timestamp::from_millisecond(ms).ok().map(|t| t.to_zoned(tz.clone()).date());
+        let (Some(mut d), Some(last)) = (day(from - 86_400_000), day(to)) else { return out };
         let once = self.date.parse::<civil::Date>().ok();
-        let ms = |d: civil::Date, h: i8, m: i8| {
-            d.at(h, m, 0, 0)
-                .to_zoned(tz.clone())
-                .ok()
-                .map(|z| z.timestamp().as_millisecond())
-        };
+        let ms = |d: civil::Date, h: i8, m: i8| d.at(h, m, 0, 0).to_zoned(tz.clone()).ok().map(|z| z.timestamp().as_millisecond());
         while d <= last {
             let on = match once {
                 Some(o) => d == o,
-                None => self
-                    .days
-                    .contains(&(d.weekday().to_monday_one_offset() as u8)),
+                None => self.days.contains(&(d.weekday().to_monday_one_offset() as u8)),
             };
             if on {
-                let end_day = if (eh, em) <= (sh, sm) {
-                    d.tomorrow().ok()
-                } else {
-                    Some(d)
-                };
+                let end_day = if (eh, em) <= (sh, sm) { d.tomorrow().ok() } else { Some(d) };
                 if let (Some(s), Some(e)) = (ms(d, sh, sm), end_day.and_then(|ed| ms(ed, eh, em))) {
                     if e > from && s < to {
                         out.push((s, e));
@@ -142,11 +120,7 @@ pub struct Schedules {
 impl Schedules {
     pub fn load(path: PathBuf) -> Schedules {
         let slots = crate::paths::read_json(&path).unwrap_or_default();
-        Schedules {
-            path,
-            slots: Mutex::new(slots),
-            changed: tokio::sync::Notify::new(),
-        }
+        Schedules { path, slots: Mutex::new(slots), changed: tokio::sync::Notify::new() }
     }
 
     fn save(&self, slots: &[Slot]) -> Result<(), String> {
@@ -158,21 +132,11 @@ impl Schedules {
     }
 
     pub fn of(&self, recorder: &str) -> Vec<Slot> {
-        self.slots
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|s| s.recorder == recorder)
-            .cloned()
-            .collect()
+        self.slots.lock().unwrap().iter().filter(|s| s.recorder == recorder).cloned().collect()
     }
 
     /// Adds or replaces a slot (by id); `check` may refuse the new programme.
-    pub fn put(
-        &self,
-        mut slot: Slot,
-        check: impl FnOnce(&Schedules) -> Result<(), String>,
-    ) -> Result<Slot, String> {
+    pub fn put(&self, mut slot: Slot, check: impl FnOnce(&Schedules) -> Result<(), String>) -> Result<Slot, String> {
         slot.normalize();
         slot.validate()?;
         if slot.id.is_empty() {
@@ -220,25 +184,12 @@ impl Schedules {
 
     /// The occurrence holding `now` for a recorder.
     pub fn active(&self, recorder: &str, tz: &TimeZone, now: i64) -> Option<(Slot, i64, i64)> {
-        self.of(recorder).into_iter().find_map(|s| {
-            s.occurrences(tz, now, now + 1)
-                .into_iter()
-                .find(|&(a, b)| a <= now && now < b)
-                .map(|(a, b)| (s, a, b))
-        })
+        self.of(recorder).into_iter().find_map(|s| s.occurrences(tz, now, now + 1).into_iter().find(|&(a, b)| a <= now && now < b).map(|(a, b)| (s, a, b)))
     }
 
     /// The next occurrence starting after `now` (within 8 days).
     pub fn next(&self, recorder: &str, tz: &TimeZone, now: i64) -> Option<(Slot, i64, i64)> {
-        self.of(recorder)
-            .into_iter()
-            .flat_map(|s| {
-                s.occurrences(tz, now, now + 8 * 86_400_000)
-                    .into_iter()
-                    .filter(|&(a, _)| a > now)
-                    .map(move |(a, b)| (s.clone(), a, b))
-            })
-            .min_by_key(|o| o.1)
+        self.of(recorder).into_iter().flat_map(|s| s.occurrences(tz, now, now + 8 * 86_400_000).into_iter().filter(|&(a, _)| a > now).map(move |(a, b)| (s.clone(), a, b))).min_by_key(|o| o.1)
     }
 
     /// The slots for the interface, each with its next (or current) occurrence.
@@ -247,14 +198,9 @@ impl Schedules {
             .all()
             .into_iter()
             .map(|s| {
-                let occ = s
-                    .times(tz, now, now + 8 * 86_400_000)
-                    .into_iter()
-                    .find(|&(_, b)| b > now);
+                let occ = s.times(tz, now, now + 8 * 86_400_000).into_iter().find(|&(_, b)| b > now);
                 let mut v = serde_json::to_value(&s).unwrap_or_default();
-                v["next"] = occ
-                    .map(|(a, b)| json!({"start": a, "end": b}))
-                    .unwrap_or(Value::Null);
+                v["next"] = occ.map(|(a, b)| json!({"start": a, "end": b})).unwrap_or(Value::Null);
                 v["active"] = json!(s.enabled && occ.is_some_and(|(a, _)| a <= now));
                 v
             })
@@ -268,70 +214,22 @@ mod tests {
     use super::*;
 
     fn ms(s: &str, tz: &TimeZone) -> i64 {
-        s.parse::<civil::DateTime>()
-            .unwrap()
-            .to_zoned(tz.clone())
-            .unwrap()
-            .timestamp()
-            .as_millisecond()
+        s.parse::<civil::DateTime>().unwrap().to_zoned(tz.clone()).unwrap().timestamp().as_millisecond()
     }
 
     #[test]
     fn occurrences() {
         let tz = TimeZone::get("Europe/Paris").unwrap();
         // Mondays and Wednesdays 20:00 → 21:30; 2026-11-16 is a Monday.
-        let s = Slot {
-            id: "a".into(),
-            recorder: "r".into(),
-            name: "JT".into(),
-            date: String::new(),
-            days: vec![1, 3],
-            start: "20:00".into(),
-            end: "21:30".into(),
-            enabled: true,
-            by: String::new(),
-        };
-        let o = s.occurrences(
-            &tz,
-            ms("2026-11-16T00:00", &tz),
-            ms("2026-11-23T00:00", &tz),
-        );
-        assert_eq!(
-            o,
-            vec![
-                (ms("2026-11-16T20:00", &tz), ms("2026-11-16T21:30", &tz)),
-                (ms("2026-11-18T20:00", &tz), ms("2026-11-18T21:30", &tz))
-            ]
-        );
+        let s = Slot { id: "a".into(), recorder: "r".into(), name: "JT".into(), date: String::new(), days: vec![1, 3], start: "20:00".into(), end: "21:30".into(), enabled: true, by: String::new() };
+        let o = s.occurrences(&tz, ms("2026-11-16T00:00", &tz), ms("2026-11-23T00:00", &tz));
+        assert_eq!(o, vec![(ms("2026-11-16T20:00", &tz), ms("2026-11-16T21:30", &tz)), (ms("2026-11-18T20:00", &tz), ms("2026-11-18T21:30", &tz))]);
         // Over midnight, once.
-        let n = Slot {
-            date: "2026-11-20".into(),
-            days: vec![],
-            start: "23:30".into(),
-            end: "01:00".into(),
-            ..s.clone()
-        };
-        assert_eq!(
-            n.occurrences(
-                &tz,
-                ms("2026-11-21T00:30", &tz),
-                ms("2026-11-21T00:31", &tz)
-            ),
-            vec![(ms("2026-11-20T23:30", &tz), ms("2026-11-21T01:00", &tz))]
-        );
+        let n = Slot { date: "2026-11-20".into(), days: vec![], start: "23:30".into(), end: "01:00".into(), ..s.clone() };
+        assert_eq!(n.occurrences(&tz, ms("2026-11-21T00:30", &tz), ms("2026-11-21T00:31", &tz)), vec![(ms("2026-11-20T23:30", &tz), ms("2026-11-21T01:00", &tz))]);
         assert!(n.validate().is_ok());
-        assert!(Slot {
-            days: vec![],
-            ..s.clone()
-        }
-        .validate()
-        .is_err());
-        assert!(Slot {
-            end: "20:00".into(),
-            ..s.clone()
-        }
-        .validate()
-        .is_err());
+        assert!(Slot { days: vec![], ..s.clone() }.validate().is_err());
+        assert!(Slot { end: "20:00".into(), ..s.clone() }.validate().is_err());
     }
 
     #[test]
@@ -340,33 +238,12 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("sc-sched-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         let sch = Schedules::load(dir.join("s.json"));
-        let s = Slot {
-            id: String::new(),
-            recorder: "r".into(),
-            name: String::new(),
-            date: String::new(),
-            days: vec![1, 2, 3, 4, 5, 6, 7],
-            start: "20:00".into(),
-            end: "21:00".into(),
-            enabled: true,
-            by: String::new(),
-        };
+        let s = Slot { id: String::new(), recorder: "r".into(), name: String::new(), date: String::new(), days: vec![1, 2, 3, 4, 5, 6, 7], start: "20:00".into(), end: "21:00".into(), enabled: true, by: String::new() };
         sch.put(s.clone(), |_| Ok(())).unwrap();
         // A second slot for the same recorder.
-        sch.put(
-            Slot {
-                start: "20:30".into(),
-                end: "21:00".into(),
-                ..s
-            },
-            |_| Ok(()),
-        )
-        .unwrap();
+        sch.put(Slot { start: "20:30".into(), end: "21:00".into(), ..s }, |_| Ok(())).unwrap();
         let now = ms("2026-11-16T12:00", &tz);
-        assert_eq!(
-            sch.next("r", &tz, now).map(|n| n.1),
-            Some(ms("2026-11-16T20:00", &tz))
-        );
+        assert_eq!(sch.next("r", &tz, now).map(|n| n.1), Some(ms("2026-11-16T20:00", &tz)));
         assert!(sch.active("r", &tz, ms("2026-11-16T20:40", &tz)).is_some());
         assert!(sch.active("r", &tz, ms("2026-11-16T21:00", &tz)).is_none());
         let _ = std::fs::remove_dir_all(dir);

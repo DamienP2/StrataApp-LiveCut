@@ -33,10 +33,7 @@ use crate::{
 pub(crate) enum Picks {
     /// Its PMT read: whether it has a picture, and its tracks that send something (their number
     /// and PID: a track that sends nothing would stop the decoder from starting).
-    Known {
-        video: bool,
-        tracks: Vec<(usize, u16)>,
-    },
+    Known { video: bool, tracks: Vec<(usize, u16)> },
     /// Not read: its first picture, and its first tracks (those it has).
     Guess(usize),
 }
@@ -45,18 +42,14 @@ impl Picks {
     /// The tracks: their number, and how FFmpeg finds them.
     pub(crate) fn tracks(&self) -> Vec<(usize, String)> {
         match self {
-            Picks::Known { tracks, .. } => tracks
-                .iter()
-                .map(|&(k, pid)| (k, format!("0:i:{pid}")))
-                .collect(),
+            Picks::Known { tracks, .. } => tracks.iter().map(|&(k, pid)| (k, format!("0:i:{pid}"))).collect(),
             Picks::Guess(n) => (0..*n).map(|k| (k, format!("0:a:{k}?"))).collect(),
         }
     }
 }
 
 /// The sound of a track as the mixer takes it: 48 kHz stereo, from the moment 0, in step.
-const SOUND: &str =
-    "aresample=48000:async=1:first_pts=0,aformat=sample_fmts=flt:channel_layouts=stereo";
+const SOUND: &str = "aresample=48000:async=1:first_pts=0,aformat=sample_fmts=flt:channel_layouts=stereo";
 
 /// The source's decoder: deinterlaced pictures at the programme's size (its shape kept, bands
 /// added) and rate, on its output; the sound of each track given, 48 kHz stereo, to its port.
@@ -70,44 +63,14 @@ fn decoder_args(sh: &Shape, input: &str, picks: &Picks, ports: &[u16]) -> Vec<St
     let (w, h) = (sh.w, sh.h);
     let rate = format!("{}/{}", sh.rate.num, sh.rate.den);
     let s = crate::util::strs;
-    let mut a = s(&[
-        "-hide_banner",
-        "-nostdin",
-        "-nostats",
-        "-loglevel",
-        "error",
-        "-dts_delta_threshold",
-        "1",
-        "-thread_queue_size",
-        "4096",
-        "-analyzeduration",
-        "1000000",
-        "-probesize",
-        "3000000",
-        "-f",
-        "mpegts",
-        "-i",
-        input,
-    ]);
+    let mut a = s(&["-hide_banner", "-nostdin", "-nostats", "-loglevel", "error", "-dts_delta_threshold", "1", "-thread_queue_size", "4096", "-analyzeduration", "1000000", "-probesize", "3000000", "-f", "mpegts", "-i", input]);
     let tracks = picks.tracks();
-    let sound = |port: u16| {
-        s(&[
-            "-f",
-            "f32le",
-            "-ar",
-            "48000",
-            "-ac",
-            "2",
-            &format!("tcp://127.0.0.1:{port}"),
-        ])
-    };
+    let sound = |port: u16| s(&["-f", "f32le", "-ar", "48000", "-ac", "2", &format!("tcp://127.0.0.1:{port}")]);
     let mut rest = tracks.iter().zip(ports);
     if matches!(picks, Picks::Known { video: false, .. }) && !tracks.is_empty() {
         let ((_, first), &port) = rest.next().unwrap_or((&tracks[0], &0));
         a.extend(s(&["-filter_complex", &format!("[{first}]{SOUND},asplit[t0][w];[w]showwaves=s={w}x{h}:r={rate}:colors=black,format=yuv420p[v]"), "-map", "[v]"]));
-        a.extend(s(&[
-            "-f", "rawvideo", "-pix_fmt", "yuv420p", "pipe:1", "-map", "[t0]",
-        ]));
+        a.extend(s(&["-f", "rawvideo", "-pix_fmt", "yuv420p", "pipe:1", "-map", "[t0]"]));
         a.extend(sound(port));
     } else {
         a.extend(s(&["-map", "0:v:0", "-vf"]));
@@ -124,15 +87,7 @@ fn decoder_args(sh: &Shape, input: &str, picks: &Picks, ports: &[u16]) -> Vec<St
 /// The source's decoder, while the programme is wanted: started when the source comes, again when
 /// it stops (the source lost). All the source's tracks that send something in it: one that stops
 /// is silence (it holds nothing back).
-pub async fn decode(
-    recorders: Arc<Manager>,
-    source: String,
-    sh: Shape,
-    inputs: Arc<Inputs>,
-    watch: Arc<Watch>,
-    r: Arc<Runner>,
-    mut stop: watch::Receiver<bool>,
-) {
+pub async fn decode(recorders: Arc<Manager>, source: String, sh: Shape, inputs: Arc<Inputs>, watch: Arc<Watch>, r: Arc<Runner>, mut stop: watch::Receiver<bool>) {
     let mut said = String::new();
     loop {
         if *stop.borrow() {
@@ -143,15 +98,8 @@ pub async fn decode(
             r.at_stage("reading the source's tracks");
             let picks = wait_picks(&watch, &rec, sh.tracks).await;
             r.at_stage("the decoder reads the source");
-            tracing::debug!(
-                "programme of {}: the decoder starts with {picks:?}",
-                rec.config().name
-            );
-            let Some(why) =
-                decode_once(&recorders.ffmpeg, &rec, &sh, &picks, &inputs, &mut stop).await
-            else {
-                return;
-            };
+            tracing::debug!("programme of {}: the decoder starts with {picks:?}", rec.config().name);
+            let Some(why) = decode_once(&recorders.ffmpeg, &rec, &sh, &picks, &inputs, &mut stop).await else { return };
             // Its port taken meanwhile by another: again at once, nothing to say.
             if why.contains("bind failed") {
                 tokio::time::sleep(Duration::from_millis(200)).await;
@@ -159,10 +107,7 @@ pub async fn decode(
             }
             // Said once (a source that comes and goes would fill the journal); to the lives too.
             if why != said {
-                tracing::warn!(
-                    "programme of {}: the decoder stopped: {why}",
-                    rec.config().name
-                );
+                tracing::warn!("programme of {}: the decoder stopped: {why}", rec.config().name);
                 *r.failed.lock().unwrap() = format!("the decoder stopped: {why}");
                 said = why;
             }
@@ -178,11 +123,7 @@ pub async fn decode(
 /// and `guess` tracks). A source in segments sends nothing between two: its tracks heard in a
 /// longer while.
 pub(crate) async fn wait_picks(watch: &Watch, rec: &Rec, guess: usize) -> Picks {
-    let (window, tries) = if in_segments(rec) {
-        (30_000, 120)
-    } else {
-        (2_000, 30)
-    };
+    let (window, tries) = if in_segments(rec) { (30_000, 120) } else { (2_000, 30) };
     let mut picks = Picks::Guess(guess.min(TRACKS));
     for _ in 0..tries {
         if let Some(p) = watch.picks(window) {
@@ -203,14 +144,7 @@ pub fn in_segments(rec: &Rec) -> bool {
 }
 
 /// One run of the decoder: until it ends (why), or the programme stops (none).
-async fn decode_once(
-    ffmpeg: &str,
-    rec: &Arc<Rec>,
-    sh: &Shape,
-    picks: &Picks,
-    inputs: &Arc<Inputs>,
-    stop: &mut watch::Receiver<bool>,
-) -> Option<String> {
+async fn decode_once(ffmpeg: &str, rec: &Arc<Rec>, sh: &Shape, picks: &Picks, inputs: &Arc<Inputs>, stop: &mut watch::Receiver<bool>) -> Option<String> {
     let mut listeners = Vec::new();
     for (k, _) in picks.tracks() {
         match tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await {
@@ -218,10 +152,7 @@ async fn decode_once(
             Err(e) => return Some(e.to_string()),
         }
     }
-    let ports: Vec<u16> = listeners
-        .iter()
-        .map(|(_, l)| l.local_addr().map(|a| a.port()).unwrap_or(0))
-        .collect();
+    let ports: Vec<u16> = listeners.iter().map(|(_, l)| l.local_addr().map(|a| a.port()).unwrap_or(0)).collect();
     let port = match free_udp() {
         Ok(p) => p,
         Err(e) => return Some(e),
@@ -232,30 +163,18 @@ async fn decode_once(
     let segments = in_segments(rec);
     let wait = if segments { 30_000_000 } else { 5_000_000 };
     let bps = rec.status.lock().unwrap().bitrate;
-    let fifo = if segments {
-        (bps * 40 / 8 / 188).clamp(250_000, 2_000_000)
-    } else {
-        250_000
-    };
+    let fifo = if segments { (bps * 40 / 8 / 188).clamp(250_000, 2_000_000) } else { 250_000 };
     let input = format!("udp://127.0.0.1:{port}?fifo_size={fifo}&overrun_nonfatal=1&buffer_size=16777216&timeout={wait}");
     let key = rand_key();
     rec.taps.lock().unwrap().push((key, port));
     let _untap = Untap(rec.clone(), key);
     let mut cmd = Command::new(ffmpeg);
-    cmd.args(decoder_args(sh, &input, picks, &ports))
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
+    cmd.args(decoder_args(sh, &input, picks, &ports)).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
     let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => return Some(format!("cannot start {ffmpeg}: {e}")),
     };
-    crate::procs::tag(
-        child.id(),
-        format!("streamer:{}", rec.id),
-        "Programme decoding",
-    );
+    crate::procs::tag(child.id(), format!("streamer:{}", rec.id), "Programme decoding");
     inputs.restart();
     let last = last_words(&mut child);
     // Its pictures, and each track's sound: read as they come.
@@ -279,21 +198,10 @@ async fn decode_once(
     for (k, l) in listeners {
         let inputs = inputs.clone();
         readers.push(tokio::spawn(async move {
-            let Ok(Ok((mut s, _))) =
-                tokio::time::timeout(Duration::from_secs(20), l.accept()).await
-            else {
-                return;
-            };
+            let Ok(Ok((mut s, _))) = tokio::time::timeout(Duration::from_secs(20), l.accept()).await else { return };
             let mut buf = vec![0u8; 3840];
             while s.read_exact(&mut buf).await.is_ok() {
-                inputs.sound(
-                    k,
-                    &buf.as_chunks::<4>()
-                        .0
-                        .iter()
-                        .map(|x| f32::from_le_bytes(*x))
-                        .collect::<Vec<_>>(),
-                );
+                inputs.sound(k, &buf.as_chunks::<4>().0.iter().map(|x| f32::from_le_bytes(*x)).collect::<Vec<_>>());
             }
         }));
     }
@@ -318,19 +226,14 @@ impl Watch {
         let sock = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).map_err(|e| e.to_string())?;
         let port = sock.local_addr().map_err(|e| e.to_string())?.port();
         let _ = sock.set_read_timeout(Some(Duration::from_millis(200)));
-        let (seen, done) = (
-            Arc::new(Mutex::new(Seen::default())),
-            Arc::new(AtomicBool::new(false)),
-        );
+        let (seen, done) = (Arc::new(Mutex::new(Seen::default())), Arc::new(AtomicBool::new(false)));
         let (seen2, done2) = (seen.clone(), done.clone());
         std::thread::Builder::new()
             .name("program-watch".into())
             .spawn(move || {
                 let mut buf = vec![0u8; 65536];
                 while !done2.load(Ordering::Relaxed) {
-                    let Some(n) = received(&sock, &mut buf) else {
-                        continue;
-                    };
+                    let Some(n) = received(&sock, &mut buf) else { continue };
                     let now = now_ms();
                     let mut s = seen2.lock().unwrap();
                     for p in buf[..n].chunks(188) {
@@ -346,14 +249,7 @@ impl Watch {
     /// something in the last `window` ms.
     pub(crate) fn picks(&self, window: i64) -> Option<Picks> {
         let s = self.seen.lock().unwrap();
-        s.known().then(|| Picks::Known {
-            video: s.video(),
-            tracks: s
-                .heard(now_ms() - window)
-                .into_iter()
-                .filter(|t| t.0 < TRACKS)
-                .collect(),
-        })
+        s.known().then(|| Picks::Known { video: s.video(), tracks: s.heard(now_ms() - window).into_iter().filter(|t| t.0 < TRACKS).collect() })
     }
 
     /// Its sound tracks (those mixed).
@@ -503,16 +399,7 @@ fn publish_once(
 pub(crate) fn received(sock: &UdpSocket, buf: &mut [u8]) -> Option<usize> {
     match sock.recv(buf) {
         Ok(n) => Some(n),
-        Err(e)
-            if matches!(
-                e.kind(),
-                std::io::ErrorKind::WouldBlock
-                    | std::io::ErrorKind::TimedOut
-                    | std::io::ErrorKind::Interrupted
-            ) =>
-        {
-            None
-        }
+        Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut | std::io::ErrorKind::Interrupted) => None,
         Err(_) => {
             std::thread::sleep(Duration::from_millis(50));
             None
@@ -571,37 +458,18 @@ mod tests {
 
     #[test]
     fn decoder_and_encoder() {
-        let sh = Shape {
-            w: 1920,
-            h: 1080,
-            rate: Rate { num: 25, den: 1 },
-            tracks: 2,
-            kbps: 8000,
-        };
+        let sh = Shape { w: 1920, h: 1080, rate: Rate { num: 25, den: 1 }, tracks: 2, kbps: 8000 };
         // The tracks heard, by their PID (the first silent: left out, the others keep their number).
-        let picks = Picks::Known {
-            video: true,
-            tracks: vec![(1, 0x102), (2, 0x103)],
-        };
+        let picks = Picks::Known { video: true, tracks: vec![(1, 0x102), (2, 0x103)] };
         let d = decoder_args(&sh, "udp://in", &picks, &[7001, 7002]);
         assert!(!d.contains(&"-re".to_string()) && d.contains(&"udp://in".to_string()));
         assert!(d.windows(2).any(|w| w == ["-dts_delta_threshold", "1"]));
-        assert!(d.iter().any(|x| x.starts_with("bwdif")
-            && x.contains("scale=1920:1080")
-            && x.contains("fps=25/1:start_time=0")));
-        assert!(
-            d.windows(2).any(|w| w == ["-map", "0:i:259"])
-                && d.contains(&"tcp://127.0.0.1:7002".to_string())
-        );
-        assert!(d
-            .iter()
-            .any(|x| x.starts_with("aresample=48000:async=1:first_pts=0")));
+        assert!(d.iter().any(|x| x.starts_with("bwdif") && x.contains("scale=1920:1080") && x.contains("fps=25/1:start_time=0")));
+        assert!(d.windows(2).any(|w| w == ["-map", "0:i:259"]) && d.contains(&"tcp://127.0.0.1:7002".to_string()));
+        assert!(d.iter().any(|x| x.starts_with("aresample=48000:async=1:first_pts=0")));
         // Not read: the first ones, as they come.
         let d = decoder_args(&sh, "udp://in", &Picks::Guess(2), &[7001, 7002]);
-        assert!(
-            d.windows(2).any(|w| w == ["-map", "0:a:1?"])
-                && d.windows(2).any(|w| w == ["-map", "0:v:0"])
-        );
+        assert!(d.windows(2).any(|w| w == ["-map", "0:a:1?"]) && d.windows(2).any(|w| w == ["-map", "0:v:0"]));
         // A radio: a black picture from its first track's sound, at 29.97.
         let radio = Shape {
             rate: Rate {

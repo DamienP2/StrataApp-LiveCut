@@ -52,9 +52,7 @@ impl Rate {
     }
     /// When frame `k` begins, from the moment 0.
     pub fn time(&self, k: u64) -> Duration {
-        Duration::from_nanos(
-            (k as u128 * 1_000_000_000 * self.den as u128 / self.num.max(1) as u128) as u64,
-        )
+        Duration::from_nanos((k as u128 * 1_000_000_000 * self.den as u128 / self.num.max(1) as u128) as u64)
     }
     /// Pictures a second, rounded.
     pub fn fps(&self) -> u32 {
@@ -116,13 +114,7 @@ impl Inputs {
             look: LOOK,
             ..Default::default()
         };
-        Inputs {
-            rate,
-            delay: fps * delay as usize,
-            most: 2 * fps,
-            q: Mutex::new(q),
-            came: Default::default(),
-        }
+        Inputs { rate, delay: fps * delay as usize, most: 2 * fps, q: Mutex::new(q), came: Default::default() }
     }
 
     /// The next picture (YUV 4:2:0 at the programme's size).
@@ -145,9 +137,7 @@ impl Inputs {
     pub fn sound(&self, track: usize, samples: &[f32]) {
         let most = (self.most + self.delay) * (self.rate.samples(0) + 1) * 2;
         let mut q = self.q.lock().unwrap();
-        let Some(s) = q.sound.get_mut(track) else {
-            return;
-        };
+        let Some(s) = q.sound.get_mut(track) else { return };
         s.extend(samples);
         // Sound without pictures to play it with: the oldest dropped.
         let over = s.len().saturating_sub(most) / 2;
@@ -204,22 +194,14 @@ impl Inputs {
                     let before = (from - q.sound_first[t]).clamp(0, q.sound[t].len() as i64 / 2);
                     q.sound[t].drain(..before as usize * 2);
                     q.sound_first[t] += before;
-                    let have = if q.sound_first[t] == from {
-                        q.sound[t].len().min(want)
-                    } else {
-                        0
-                    };
+                    let have = if q.sound_first[t] == from { q.sound[t].len().min(want) } else { 0 };
                     let mine: Vec<f32> = q.sound[t].drain(..have).collect();
                     q.sound_first[t] += (have / 2) as i64;
                     // The frame may have a sample more than the picture (or less): its last one
                     // again (or left).
                     if have == want {
                         for (i, o) in out.iter_mut().enumerate() {
-                            *o = mine
-                                .get(i)
-                                .or_else(|| mine.get(i - 2))
-                                .copied()
-                                .unwrap_or(0.0);
+                            *o = mine.get(i).or_else(|| mine.get(i - 2)).copied().unwrap_or(0.0);
                         }
                     } else {
                         for (o, x) in out.iter_mut().zip(&mine) {
@@ -292,12 +274,7 @@ struct Ramp {
 
 impl Ramp {
     fn at(v: f64) -> Ramp {
-        Ramp {
-            from: v,
-            to: v,
-            start: Instant::now(),
-            secs: 0.0,
-        }
+        Ramp { from: v, to: v, start: Instant::now(), secs: 0.0 }
     }
     fn value(&self, now: Instant) -> f64 {
         if self.secs <= 0.0 {
@@ -307,12 +284,7 @@ impl Ramp {
         self.from + (self.to - self.from) * x
     }
     fn go(&mut self, to: f64, secs: f64, now: Instant) {
-        *self = Ramp {
-            from: self.value(now),
-            to,
-            start: now,
-            secs,
-        };
+        *self = Ramp { from: self.value(now), to, start: now, secs };
     }
 }
 
@@ -376,23 +348,12 @@ impl Mixer {
                     image.go(if next.image_on { 1.0 } else { 0.0 }, c.fade, now);
                 }
                 // Moved (or another) while on air before and after: the new one over the old one.
-                if next.overlay_look() != self.program.overlay_look()
-                    && overlay.value(now) > 0.0
-                    && next.overlay_alpha() > 0.0
-                {
+                if next.overlay_look() != self.program.overlay_look() && overlay.value(now) > 0.0 && next.overlay_alpha() > 0.0 {
                     swap = Ramp::at(0.0);
                     swap.go(1.0, c.fade, now);
                 }
                 if next.overlay_alpha() != self.program.overlay_alpha() {
-                    overlay.go(
-                        next.overlay_alpha(),
-                        if next.overlay_on != self.program.overlay_on {
-                            c.fade
-                        } else {
-                            0.0
-                        },
-                        now,
-                    );
+                    overlay.go(next.overlay_alpha(), if next.overlay_on != self.program.overlay_on { c.fade } else { 0.0 }, now);
                 }
                 self.program = next;
             }
@@ -423,14 +384,8 @@ impl Mixer {
             }
             drop(pics);
             // The sound: none under the image (it fades with it).
-            let next = Levels {
-                under: 1.0 - image.value(now + period) as f32,
-                ..Levels::of(&self.program)
-            };
-            let level = Levels {
-                under: 1.0 - k as f32,
-                ..levels
-            };
+            let next = Levels { under: 1.0 - image.value(now + period) as f32, ..Levels::of(&self.program) };
+            let level = Levels { under: 1.0 - k as f32, ..levels };
             let samples = mix(&sound, &level, &next, &self.program.channels, &mut limiter);
             levels = next;
             if !self.send(out, samples) {
@@ -457,9 +412,7 @@ impl Mixer {
     fn send(&self, picture: Vec<u8>, sound: Vec<f32>) -> bool {
         let sink = self.sink.lock().unwrap();
         let Some(s) = sink.as_ref() else { return false };
-        if s.dead.load(Ordering::Relaxed)
-            || s.queued.iter().any(|q| q.load(Ordering::Relaxed) >= s.most)
-        {
+        if s.dead.load(Ordering::Relaxed) || s.queued.iter().any(|q| q.load(Ordering::Relaxed) >= s.most) {
             return false;
         }
         let bytes: Vec<u8> = sound.iter().flat_map(|x| x.to_le_bytes()).collect();
@@ -492,11 +445,7 @@ impl Levels {
                 *g = t.matrix().map(|x| x as f32);
             }
         }
-        Levels {
-            tracks,
-            master: db(p.master),
-            under: 1.0,
-        }
+        Levels { tracks, master: db(p.master), under: 1.0 }
     }
 }
 
@@ -710,17 +659,11 @@ mod tests {
         assert_eq!(at(&inputs, 0).0, Err(Frame::Waiting));
         for t in 25..25 + LOOK as u64 {
             feed(&inputs, t as u32 + 20, 1);
-            assert_eq!(
-                at(&inputs, t),
-                (Ok((t - 25) as u8), ((t - 25) % 256) as f32)
-            );
+            assert_eq!(at(&inputs, t), (Ok((t - 25) as u8), ((t - 25) % 256) as f32));
         }
         let t = 25 + LOOK as u64;
         feed(&inputs, t as u32 + 20, 1);
-        assert_eq!(
-            at(&inputs, t),
-            (Ok((t - 24) as u8), ((t - 24) % 256) as f32)
-        );
+        assert_eq!(at(&inputs, t), (Ok((t - 24) as u8), ((t - 24) % 256) as f32));
     }
 
     #[test]
@@ -751,10 +694,7 @@ mod tests {
     #[test]
     fn exact_rates_their_samples() {
         // 29.97: 1601 or 1602 samples a frame, 48048 every 30 (1001 ms).
-        let r = Rate {
-            num: 30000,
-            den: 1001,
-        };
+        let r = Rate { num: 30000, den: 1001 };
         let all: usize = (0..30).map(|k| r.samples(k)).sum();
         assert_eq!(all, 48048);
         assert!((0..30).all(|k| (1601..=1602).contains(&r.samples(k))));
@@ -780,13 +720,7 @@ mod tests {
 
     #[test]
     fn overlays() {
-        let sh = Shape {
-            w: 4,
-            h: 2,
-            rate: R25,
-            tracks: 0,
-            kbps: 1,
-        };
+        let sh = Shape { w: 4, h: 2, rate: R25, tracks: 0, kbps: 1 };
         let mut out = vec![16u8; 8];
         out.extend([128u8; 4]);
         // White where opaque (the first column), nothing elsewhere.
@@ -808,11 +742,7 @@ mod tests {
         sound[0] = vec![0.5; n * 2];
         sound[1] = vec![0.8; n * 2];
         let mut lim = Limiter::default();
-        let mut lv = Levels {
-            tracks: [[0.0; 4]; TRACKS],
-            master: 1.0,
-            under: 1.0,
-        };
+        let mut lv = Levels { tracks: [[0.0; 4]; TRACKS], master: 1.0, under: 1.0 };
         lv.tracks[0] = [1.0, 0.0, 0.0, 1.0];
         let out = mix(&sound, &lv, &lv, "lr", &mut lim);
         assert!(out.iter().all(|x| (x - 0.5).abs() < 1e-6));
@@ -834,63 +764,23 @@ mod tests {
         let n = 4;
         let mut sound = vec![vec![0f32; n * 2]; TRACKS];
         // Left 0.4, right 0.2.
-        sound[0] = (0..n * 2)
-            .map(|i| if i % 2 == 0 { 0.4 } else { 0.2 })
-            .collect();
+        sound[0] = (0..n * 2).map(|i| if i % 2 == 0 { 0.4 } else { 0.2 }).collect();
         let at = |t: Track| {
-            let mut lv = Levels {
-                tracks: [[0.0; 4]; TRACKS],
-                master: 1.0,
-                under: 1.0,
-            };
+            let mut lv = Levels { tracks: [[0.0; 4]; TRACKS], master: 1.0, under: 1.0 };
             lv.tracks[0] = t.matrix().map(|x| x as f32);
             let out = mix(&sound, &lv, &lv, "lr", &mut Limiter::default());
             (out[0], out[1])
         };
-        let near =
-            |a: (f32, f32), b: (f32, f32)| (a.0 - b.0).abs() < 1e-4 && (a.1 - b.1).abs() < 1e-4;
+        let near = |a: (f32, f32), b: (f32, f32)| (a.0 - b.0).abs() < 1e-4 && (a.1 - b.1).abs() < 1e-4;
         assert!(near(at(Track::default()), (0.4, 0.2)));
-        assert!(near(
-            at(Track {
-                route: Route::Left,
-                ..Default::default()
-            }),
-            (0.4, 0.4)
-        ));
-        assert!(near(
-            at(Track {
-                route: Route::Right,
-                ..Default::default()
-            }),
-            (0.2, 0.2)
-        ));
-        assert!(near(
-            at(Track {
-                route: Route::Mono,
-                ..Default::default()
-            }),
-            (0.3, 0.3)
-        ));
+        assert!(near(at(Track { route: Route::Left, ..Default::default() }), (0.4, 0.4)));
+        assert!(near(at(Track { route: Route::Right, ..Default::default() }), (0.2, 0.2)));
+        assert!(near(at(Track { route: Route::Mono, ..Default::default() }), (0.3, 0.3)));
         // Each its own level: the right raised by 6 dB.
         let r6 = 10f32.powf(6.0 / 20.0);
-        assert!(near(
-            at(Track {
-                split: true,
-                gain_r: 6.0,
-                ..Default::default()
-            }),
-            (0.4, 0.2 * r6)
-        ));
+        assert!(near(at(Track { split: true, gain_r: 6.0, ..Default::default() }), (0.4, 0.2 * r6)));
         // One channel heard: its levels apart are not used.
-        assert!(near(
-            at(Track {
-                route: Route::Left,
-                split: true,
-                gain_l: -40.0,
-                ..Default::default()
-            }),
-            (0.4, 0.4)
-        ));
+        assert!(near(at(Track { route: Route::Left, split: true, gain_l: -40.0, ..Default::default() }), (0.4, 0.4)));
     }
 
     #[test]

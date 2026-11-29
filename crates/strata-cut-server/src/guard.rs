@@ -28,31 +28,18 @@ pub fn other_site(headers: &HeaderMap, trusted: &[String]) -> bool {
         let origin = header(headers, "origin").unwrap_or("");
         return !is_trusted(origin, trusted);
     }
-    let Some(origin) = header(headers, "origin") else {
-        return false;
-    };
+    let Some(origin) = header(headers, "origin") else { return false };
     if is_trusted(origin, trusted) {
         return false;
     }
-    let Some(from) = origin_host(origin) else {
-        return true;
-    }; // "null" or garbage
-    let hosts = [
-        header(headers, "host"),
-        header(headers, "x-forwarded-host").map(|v| v.split(',').next().unwrap_or("").trim()),
-    ];
-    !hosts
-        .into_iter()
-        .flatten()
-        .any(|h| h.eq_ignore_ascii_case(&from))
+    let Some(from) = origin_host(origin) else { return true }; // "null" or garbage
+    let hosts = [header(headers, "host"), header(headers, "x-forwarded-host").map(|v| v.split(',').next().unwrap_or("").trim())];
+    !hosts.into_iter().flatten().any(|h| h.eq_ignore_ascii_case(&from))
 }
 
 fn is_trusted(origin: &str, trusted: &[String]) -> bool {
     let o = origin.trim_end_matches('/');
-    !o.is_empty()
-        && trusted
-            .iter()
-            .any(|t| t.trim_end_matches('/').eq_ignore_ascii_case(o))
+    !o.is_empty() && trusted.iter().any(|t| t.trim_end_matches('/').eq_ignore_ascii_case(o))
 }
 
 /// Does this request need the CSRF check? Changes (not GET/HEAD/OPTIONS) and WebSocket
@@ -92,22 +79,11 @@ pub fn inner_ip(ip: IpAddr) -> bool {
     match plain_ip(ip) {
         IpAddr::V4(v) => {
             let [a, b, ..] = v.octets();
-            v.is_loopback()
-                || v.is_private()
-                || v.is_link_local()
-                || v.is_unspecified()
-                || v.is_broadcast()
-                || v.is_multicast()
-                || (a == 100 && (64..128).contains(&b))
-                || a == 0
+            v.is_loopback() || v.is_private() || v.is_link_local() || v.is_unspecified() || v.is_broadcast() || v.is_multicast() || (a == 100 && (64..128).contains(&b)) || a == 0
         }
         IpAddr::V6(v) => {
             let s0 = v.segments()[0];
-            v.is_loopback()
-                || v.is_unspecified()
-                || v.is_multicast()
-                || (s0 & 0xfe00) == 0xfc00
-                || (s0 & 0xffc0) == 0xfe80
+            v.is_loopback() || v.is_unspecified() || v.is_multicast() || (s0 & 0xfe00) == 0xfc00 || (s0 & 0xffc0) == 0xfe80
         }
     }
 }
@@ -119,25 +95,13 @@ const CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsa
 pub async fn every_answer(req: Request, next: Next) -> Response {
     let mut res = next.run(req).await;
     let h = res.headers_mut();
-    h.insert(
-        "x-content-type-options",
-        axum::http::HeaderValue::from_static("nosniff"),
-    );
-    h.insert(
-        "referrer-policy",
-        axum::http::HeaderValue::from_static("same-origin"),
-    );
+    h.insert("x-content-type-options", axum::http::HeaderValue::from_static("nosniff"));
+    h.insert("referrer-policy", axum::http::HeaderValue::from_static("same-origin"));
     // Never shown inside another site's frame; only its own scripts (an answer with its own
     // policy, an uploaded logo, keeps it).
-    h.insert(
-        "x-frame-options",
-        axum::http::HeaderValue::from_static("DENY"),
-    );
+    h.insert("x-frame-options", axum::http::HeaderValue::from_static("DENY"));
     if !h.contains_key("content-security-policy") {
-        h.insert(
-            "content-security-policy",
-            axum::http::HeaderValue::from_static(CSP),
-        );
+        h.insert("content-security-policy", axum::http::HeaderValue::from_static(CSP));
     }
     res
 }
@@ -158,68 +122,21 @@ mod tests {
     #[test]
     fn csrf_decision() {
         let none: Vec<String> = vec![];
-        assert!(
-            !other_site(&h(&[("host", "srv:8080")]), &none),
-            "no origin: curl and the like"
-        );
-        assert!(!other_site(
-            &h(&[("host", "srv:8080"), ("origin", "http://srv:8080")]),
-            &none
-        ));
-        assert!(!other_site(
-            &h(&[("host", "SRV:8080"), ("origin", "http://srv:8080/")]),
-            &none
-        ));
-        assert!(
-            other_site(
-                &h(&[("host", "srv:8080"), ("origin", "http://srv:9090")]),
-                &none
-            ),
-            "port counts"
-        );
-        assert!(other_site(
-            &h(&[("host", "srv:8080"), ("origin", "http://evil.com")]),
-            &none
-        ));
-        assert!(other_site(
-            &h(&[("host", "srv:8080"), ("origin", "null")]),
-            &none
-        ));
-        assert!(other_site(
-            &h(&[("host", "srv:8080"), ("sec-fetch-site", "cross-site")]),
-            &none
-        ));
-        assert!(!other_site(
-            &h(&[
-                ("host", "127.0.0.1:8080"),
-                ("x-forwarded-host", "cut.example.com"),
-                ("origin", "https://cut.example.com")
-            ]),
-            &none
-        ));
+        assert!(!other_site(&h(&[("host", "srv:8080")]), &none), "no origin: curl and the like");
+        assert!(!other_site(&h(&[("host", "srv:8080"), ("origin", "http://srv:8080")]), &none));
+        assert!(!other_site(&h(&[("host", "SRV:8080"), ("origin", "http://srv:8080/")]), &none));
+        assert!(other_site(&h(&[("host", "srv:8080"), ("origin", "http://srv:9090")]), &none), "port counts");
+        assert!(other_site(&h(&[("host", "srv:8080"), ("origin", "http://evil.com")]), &none));
+        assert!(other_site(&h(&[("host", "srv:8080"), ("origin", "null")]), &none));
+        assert!(other_site(&h(&[("host", "srv:8080"), ("sec-fetch-site", "cross-site")]), &none));
+        assert!(!other_site(&h(&[("host", "127.0.0.1:8080"), ("x-forwarded-host", "cut.example.com"), ("origin", "https://cut.example.com")]), &none));
         let trusted = vec!["https://panel.example.com".to_string()];
-        assert!(!other_site(
-            &h(&[
-                ("host", "srv:8080"),
-                ("origin", "https://panel.example.com")
-            ]),
-            &trusted
-        ));
-        assert!(!other_site(
-            &h(&[
-                ("host", "srv:8080"),
-                ("origin", "https://panel.example.com"),
-                ("sec-fetch-site", "cross-site")
-            ]),
-            &trusted
-        ));
+        assert!(!other_site(&h(&[("host", "srv:8080"), ("origin", "https://panel.example.com")]), &trusted));
+        assert!(!other_site(&h(&[("host", "srv:8080"), ("origin", "https://panel.example.com"), ("sec-fetch-site", "cross-site")]), &trusted));
         // only changes and upgrades without Authorization are checked
         assert!(!needs_check(&Method::GET, &h(&[])));
         assert!(needs_check(&Method::GET, &h(&[("upgrade", "websocket")])));
         assert!(needs_check(&Method::POST, &h(&[])));
-        assert!(!needs_check(
-            &Method::POST,
-            &h(&[("authorization", "Bearer x")])
-        ));
+        assert!(!needs_check(&Method::POST, &h(&[("authorization", "Bearer x")])));
     }
 }
