@@ -18,11 +18,11 @@ pub struct ServerConfig {
     /// Where the clips are written (empty = `<data>/clips`).
     #[serde(default)]
     pub clips_dir: String,
-    /// No longer used (always 0): the loops and the clips share their disk, the oldest recordings
-    /// going first when it is full. Kept so that older settings files read.
+    /// The most the loops may take, in GB (0 = what their disk leaves available). Past it, the
+    /// oldest recordings go first, as when the disk is full.
     #[serde(default)]
     pub loops_max_gb: f64,
-    /// No longer used (always 0), as `loops_max_gb`.
+    /// The most the clips may take, in GB (0 = no limit). Past it, no new clip is made.
     #[serde(default)]
     pub clips_max_gb: f64,
     /// Clips older than this many days (since made) are deleted (0 = kept until deleted by hand).
@@ -144,9 +144,10 @@ impl ServerConfig {
         self.youtube.po_token = self.youtube.po_token.trim().to_string();
         self.youtube.visitor_data = self.youtube.visitor_data.trim().to_string();
         self.youtube.proxy = self.youtube.proxy.trim().to_string();
-        // No fixed share of the disk any more (System › Storage no longer sets one).
-        self.loops_max_gb = 0.0;
-        self.clips_max_gb = 0.0;
+        // A limit is a whole number of GB, never negative.
+        let gb = |v: f64| if v.is_finite() { v.clamp(0.0, 1e6).round() } else { 0.0 };
+        self.loops_max_gb = gb(self.loops_max_gb);
+        self.clips_max_gb = gb(self.clips_max_gb);
         self.keep_free_percent = self.keep_free_percent.clamp(1, 50);
         self.clips_keep_days = self.clips_keep_days.min(3650);
         self.programmed_keep_days = self.programmed_keep_days.min(3650);

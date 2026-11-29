@@ -4,17 +4,16 @@
  * share their disk: when it is full, the oldest recordings go first.
  */
 import { useCallback, useEffect, useState } from 'react';
-import { Expand, HardDrive, PieChart, Radio, TriangleAlert } from 'lucide-react';
+import { Gauge, HardDrive, Info, PieChart, Radio, TriangleAlert } from 'lucide-react';
 import { lang, locale, t, tn } from '../i18n';
 import { api, useApp, useChanged } from '../store';
 import { PageHead } from '../pages/SidePage';
 import { Dropdown, type DropOption } from '../ui/Dropdown';
 import { InfoTip } from '../ui/InfoTip';
 import { RecLogo } from '../ui/RecLogo';
-import { confirmDialog } from '../ui/dialogs';
-import { showError } from '../ui/serverError';
+import { NumberField } from '../ui/fields';
 import { bitrate, size } from '../tc';
-import { Card, Field, SaveBar } from './ui';
+import { Card, Field, SaveBar, Switch } from './ui';
 import { useServerConfig } from './serverConfig';
 
 interface Physical {
@@ -76,7 +75,6 @@ export function Storage() {
   const { cfg, setCfg, dirty, saving, save, discard } = useServerConfig();
   const recorders = useApp((s) => s.recorders);
   const [info, setInfo] = useState<StorageInfo | null>(null);
-  const [extending, setExtending] = useState<string | null>(null);
   const load = useCallback(async () => {
     try {
       setInfo(await api<StorageInfo>('GET', '/api/storage'));
@@ -117,36 +115,22 @@ export function Storage() {
   const loops = (info?.recordings.bytes ?? 0) - programmed;
   const clips = info?.clips.bytes ?? 0;
   const reserved = info?.reserved ?? 0;
-  // The space of Strata LiveCut: what the disk(s) leave available.
-  const loopsSpace = ld?.available ?? 0;
-  const clipsSpace = same ? loopsSpace : (cd?.available ?? 0);
-  const total = same ? loopsSpace : loopsSpace + clipsSpace;
+  // The limits set (GB, 0 = none) and the space of Strata LiveCut: what the disk(s) leave
+  // available, within the limits.
+  const loopsMax = num('loopsMaxGb') * 1e9;
+  const clipsMax = num('clipsMaxGb') * 1e9;
+  const capped = (have: number, max: number) => (max > 0 ? Math.min(have, max) : have);
+  const loopsAvail = ld?.available ?? 0;
+  const clipsAvail = same ? loopsAvail : (cd?.available ?? 0);
+  const loopsSpace = same && !loopsMax && !clipsMax ? loopsAvail : capped(loopsAvail, loopsMax);
+  const clipsSpace = same && !loopsMax && !clipsMax ? loopsAvail : capped(clipsAvail, clipsMax);
+  const total = same ? (loopsMax || clipsMax ? Math.min(loopsAvail, loopsSpace + clipsSpace) : loopsAvail) : loopsSpace + clipsSpace;
   const used = loops + programmed + clips;
   const loopsPct = pctOf(loops, loopsSpace);
   const programmedPct = pctOf(programmed, loopsSpace);
   const clipsPct = pctOf(clips, clipsSpace);
   // The loops once full: what they will take (the recorders' reserve).
   const fullPct = pctOf(reserved, loopsSpace - (same ? clips : 0));
-
-  const extend = async (u: Usage) => {
-    const p = u.physical;
-    if (!p) return;
-    const ok = await confirmDialog({
-      title: t('Use the whole disk?'),
-      message: t('The volume {mount} grows from {from} to about {to}, all the free space of the disk, in one go. The files stay; the service keeps running. A volume cannot be shrunk afterwards.', { mount: u.mount, from: sz(u.total), to: sz(u.total + p.growable) }),
-      confirm: t('Use the whole disk'),
-    });
-    if (!ok) return;
-    setExtending(u.mount);
-    try {
-      await api('POST', '/api/system/storage/extend', { mount: u.mount });
-      await load();
-    } catch (e) {
-      showError(e);
-    } finally {
-      setExtending(null);
-    }
-  };
 
   /** The space of a disk for Strata LiveCut: the recordings, the clips, what is free. */
   const spaceBar = (u: Usage, withLoops: boolean, withClips: boolean) => {
@@ -176,19 +160,10 @@ export function Storage() {
             {p && ` · ${p.disk} ${sz(p.size)}`}
           </span>
         </div>
-        {p && p.lv && p.growable > WORTH && (
-          <div className="sc-alert">
-            <TriangleAlert size={14} />
-            <span>{t('The volume uses only {total} of the {size} disk: {left} are not given to it yet.', { total: sz(u.total), size: sz(p.size), left: sz(p.growable) })}</span>
-            <button className="btn primary small" disabled={extending !== null} onClick={() => void extend(u)}>
-              <Expand size={14} /> {extending === u.mount ? t('Extending…') : t('Use the whole disk ({to})', { to: sz(u.total + p.growable) })}
-            </button>
-          </div>
-        )}
-        {p && !p.lv && p.unpartitioned > WORTH && (
-          <div className="sc-alert">
-            <TriangleAlert size={14} />
-            <span>{t('{left} of the disk are in no partition: they must be partitioned by hand.', { left: sz(p.unpartitioned) })}</span>
+        {p && Math.max(p.growable, p.unpartitioned) > WORTH && (
+          <div className="sc-note">
+            <Info size={14} />
+            <span>{t('{left} of the {size} disk are not given to this volume yet: Strata Core gives them (This server › Disks).', { left: sz(Math.max(p.growable, p.unpartitioned)), size: sz(p.size) })}</span>
           </div>
         )}
         <div className="sc-disk-bar">
@@ -369,6 +344,29 @@ export function Storage() {
               )}
             </tbody>
           </table>
+        </Card>
+      )}
+
+      {cfg && (
+        <Card icon={<Gauge size={16} />} title={t('Space limits')}>
+          <div className="set-grid two">
+            {([
+              ['loopsMaxGb', t('Recordings'), loopsAvail, t('Past it, the oldest recordings go first, as when the disk is full.')],
+              ['clipsMaxGb', t('Clips'), clipsAvail, t('Past it, no new clip can be made until some are deleted.')],
+            ] as const).map(([k, label, have, tip]) => {
+              const on = num(k) > 0;
+              const most = Math.max(1, Math.floor(have / 1e9));
+              return (
+                <Field key={k} label={<>{label}<InfoTip text={tip} /></>} hint={on ? t('At most {s} of the {have} available', { s: sz(num(k) * 1e9), have: sz(have) }) : t('All the available space ({have})', { have: sz(have) })}>
+                  <div className="sc-limit">
+                    <Switch checked={on} label={t('Limit')} onChange={(v) => setCfg((c) => ({ ...c, [k]: v ? Math.max(1, Math.round(most / 2)) : 0 }))} />
+                    <NumberField value={num(k)} min={1} max={most} step={10} suffix={fr ? 'Go' : 'GB'} disabled={!on} onChange={(v) => setCfg((c) => ({ ...c, [k]: Math.max(1, Math.round(v)) }))} />
+                  </div>
+                </Field>
+              );
+            })}
+          </div>
+          <span className="set-hint">{t('The space of the server itself (its disks, their volumes) is managed in Strata Core: here, only the share Strata LiveCut may use.')}</span>
         </Card>
       )}
 

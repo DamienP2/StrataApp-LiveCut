@@ -12,8 +12,6 @@ use std::{
 
 pub const REQUEST: &str = "storage.request";
 const PATH_UNIT: &str = "/etc/systemd/system/strata-cut-storage.path";
-const RESULT: &str = "storage.result";
-const HELPER: &str = "/usr/local/lib/strata-cut/prepare-folder";
 
 /// File systems that hold data (not /proc, tmpfs, squashfs, overlay…).
 const DATA_FS: &[&str] = &["ext4", "ext3", "ext2", "xfs", "btrfs", "zfs", "f2fs", "jfs", "nfs", "nfs4", "cifs", "smb3", "fuseblk", "exfat", "ntfs3", "vfat"];
@@ -23,11 +21,6 @@ const SKIP: &[&str] = &["/boot", "/snap", "/proc", "/sys", "/dev", "/run", "/var
 /// The root helper that prepares folders is installed.
 pub fn managed() -> bool {
     Path::new(PATH_UNIT).exists()
-}
-
-/// The root helper also extends LVM volumes (installed by a recent install script).
-fn extends() -> bool {
-    std::fs::read_to_string(HELPER).is_ok_and(|s| s.contains("storage.result"))
 }
 
 /// "/mnt/My\\040Disk" in /proc/mounts → "/mnt/My Disk".
@@ -144,8 +137,8 @@ pub fn usage(dir: &Path, loops_here: u64, clips_here: u64) -> Value {
     })
 }
 
-/// The space given to the loops and to the clips must really be there:
-/// within what their disks leave available, and not below what the loops already reserve.
+/// The limits set on the loops and on the clips must really be there: within what their disks
+/// leave available. A limit below what the loops reserve only shortens them (as a full disk does).
 pub fn check_allocation(s: &crate::state::Shared, cfg: &crate::config::ServerConfig) -> Result<(), String> {
     let gb = 1e9;
     let (loops_max, clips_max) = ((cfg.loops_max_gb * gb) as u64, (cfg.clips_max_gb * gb) as u64);
@@ -173,56 +166,7 @@ pub fn check_allocation(s: &crate::state::Shared, cfg: &crate::config::ServerCon
             return Err("the space given is more than the disk has available".into());
         }
     }
-    if loops_max > 0 && s.recorders.reserved() > loops_max {
-        return Err("the recorders already reserve more than this for their loops".into());
-    }
     Ok(())
-}
-
-pub fn routes() -> axum::Router<crate::state::Shared> {
-    axum::Router::new().route("/api/system/storage/extend", axum::routing::post(extend))
-}
-
-#[derive(serde::Deserialize)]
-struct Extend {
-    mount: String,
-}
-
-/// Gives the volume of a mount point all the free space of its LVM group (root helper: lvextend -r).
-async fn extend(
-    axum::extract::State(s): axum::extract::State<crate::state::Shared>,
-    crate::auth::CurrentUser(me): crate::auth::CurrentUser,
-    axum::Json(b): axum::Json<Extend>,
-) -> crate::api::ApiResult<axum::Json<Value>> {
-    crate::api::require(me.is_admin())?;
-    if !managed() || !extends() {
-        return Err(crate::api::bad("the install script must be run again (it installs the helper)"));
-    }
-    let mount = b.mount.clone();
-    let p = tokio::task::spawn_blocking(move || physical(&mount)).await.map_err(crate::api::internal)?;
-    let (Some(lv), Some(free)) = (p["lv"].as_str(), p["growable"].as_u64()) else { return Err(crate::api::bad("this disk is not an lvm volume")) };
-    if free < 1 << 30 {
-        return Err(crate::api::bad("no free space left in the volume group"));
-    }
-    let before = crate::recorder::disk_space(Path::new(&b.mount)).map(|(t, _)| t).unwrap_or(0);
-    let result = s.data_dir.join(RESULT);
-    let _ = std::fs::remove_file(&result);
-    let text = format!("extend {lv}\n");
-    crate::paths::write_atomic(&s.data_dir.join(REQUEST), text.as_bytes(), false).map_err(crate::api::internal)?;
-    // The helper writes "ok" or "error: <why>" when done (growing a partition and a file system takes a while).
-    for _ in 0..450 {
-        tokio::time::sleep(Duration::from_millis(400)).await;
-        let Ok(r) = std::fs::read_to_string(&result) else { continue };
-        let r = r.trim();
-        if let Some(why) = r.strip_prefix("error:") {
-            tracing::warn!("{}: extending {lv} failed: {}", b.mount, why.trim());
-            return Err(crate::api::bad(format!("the volume could not be extended: {}", why.trim())));
-        }
-        let now = crate::recorder::disk_space(Path::new(&b.mount)).map(|(t, _)| t).unwrap_or(0);
-        tracing::warn!("{} extended by {}: {} GB → {} GB", b.mount, me.username, before / 1_000_000_000, now / 1_000_000_000);
-        return Ok(axum::Json(json!({"total": now})));
-    }
-    Err(crate::api::bad("the volume could not be extended"))
 }
 
 /// The service can write in `dir` (creating it if its parent allows).
