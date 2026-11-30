@@ -234,6 +234,16 @@ pub fn open(c: &RecorderConfig) -> Result<Recording, String> {
         }
         std::thread::sleep(Duration::from_millis(200));
     };
+    // Its sound comes a moment after its picture (the Core creates it at the first sound
+    // received): waited for, a few seconds at most, else the recording would start silent and
+    // start again as soon as the sound is there.
+    let sound_wait = Instant::now();
+    while !aids.is_empty()
+        && !aids.iter().any(|id| mxl.is_active(*id))
+        && sound_wait.elapsed() < Duration::from_secs(4)
+    {
+        std::thread::sleep(Duration::from_millis(100));
+    }
     let areaders: Vec<Option<AudioReader>> = aids
         .iter()
         .map(|id| {
