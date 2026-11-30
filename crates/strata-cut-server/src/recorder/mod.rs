@@ -1336,7 +1336,9 @@ impl Manager {
     pub fn sync_core(self: &Arc<Self>, list: &crate::core::SourceList, own: &str) {
         let mut added = false;
         let mut renamed = false;
-        for src in list.sources.iter().filter(|s| s.video.is_some() && !s.key.contains(own)) {
+        // What the server receives (SDI, 2110, NDI, network streams): not the flows the apps
+        // write (a test pattern, a programme made by an app), which are not sources to record.
+        for src in list.sources.iter().filter(|s| s.video.is_some() && !s.key.contains(own) && s.way != "app") {
             let label = src.label.trim();
             match self.recs().into_iter().find(|r| {
                 let c = r.config();

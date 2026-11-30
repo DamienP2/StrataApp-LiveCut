@@ -70,7 +70,9 @@ export function Schedule() {
 
   // Every recorder can be programmed: a stopped one records during its slots.
   // A test pattern is not recorded (made live in the Streamer): not in the Régie.
-  const all = byKind(recorders.filter((r) => r.protocol !== 'pattern'));
+  // The flows the apps write (a test pattern, a programme) are not sources to record: not here,
+  // unless one is already recording.
+  const all = byKind(recorders.filter((r) => r.protocol !== 'pattern' && (kindOf(r) !== 'mxl' || r.enabled)));
   // The sources taken out of the Control Room (this browser): back with the « + ».
   const [hidden, setHidden] = useDisplayPref<string[]>('schedule.hidden', []);
   const programmed = all.filter((r) => !hidden.includes(r.id));
