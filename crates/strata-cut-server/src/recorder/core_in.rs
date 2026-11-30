@@ -388,6 +388,10 @@ pub fn pump(mut r: Recording, video: PathBuf, audio: PathBuf, stop: Arc<AtomicBo
     let mut next: Option<u64> = None;
     let mut last_written = Instant::now();
     let mut last_head: Option<u64> = None;
+    // The writer stopped: when the next held picture is due (our clock). No absolute time: MXL's
+    // indexes and the system's TAI time may differ (37 leap seconds counted on one side only).
+    let mut next_held: Option<Instant> = None;
+    let frame = Duration::from_secs_f64(per as f64 * gd as f64 / gn.max(1) as f64);
     let mut checked = Instant::now();
     let (mut repeated, mut silent, mut resynced) = (0u64, 0u64, 0u64);
     let mut last_report = Instant::now();
@@ -472,8 +476,11 @@ pub fn pump(mut r: Recording, video: PathBuf, audio: PathBuf, stop: Arc<AtomicBo
         // after grain, at the pace of the Core's writer. Set on the writer only at the start or
         // on a real break (more than a second away: the source started again elsewhere).
         let lead = |h: u64| h.saturating_sub(per * LAG_FRAMES) / per * per;
+        // The writer writes (its head moves), or it stopped (the source is cut) for more than
+        // three pictures.
+        let alive = last_written.elapsed() < frame * (LAG_FRAMES as u32 + 3);
         let g = match next {
-            Some(g) if g + second < head || g > head + second => {
+            Some(g) if g + second < head || (alive && g > head + second) => {
                 resynced += 1;
                 lead(head)
             }
@@ -481,12 +488,22 @@ pub fn pump(mut r: Recording, video: PathBuf, audio: PathBuf, stop: Arc<AtomicBo
             None => lead(head),
         };
         next = Some(g);
-        let now = tai_index(gn, gd);
         // The grain and the next ones written (its sound is put just after it); or the writer
-        // three pictures late on the clock (the source stopped): the last picture goes on, silent,
-        // at the pace of the clock, so that no time is lost or counted twice.
+        // stopped: the last picture goes on, silent, one a picture's time on our clock, so that
+        // no time is lost or counted twice.
         let written = head >= g + per * LAG_FRAMES;
-        let stalled = !written && now >= g + per * (LAG_FRAMES + 3);
+        let stalled = if written || alive {
+            next_held = None;
+            false
+        } else {
+            let due = *next_held.get_or_insert_with(Instant::now);
+            if Instant::now() >= due {
+                next_held = Some(due + frame);
+                true
+            } else {
+                false
+            }
+        };
         if !written && !stalled {
             if last_written.elapsed() > Duration::from_secs(10) {
                 return End::Failed("the source sends no more pictures".into());
@@ -572,17 +589,6 @@ pub fn pump(mut r: Recording, video: PathBuf, audio: PathBuf, stop: Arc<AtomicBo
     }
 }
 
-/// The index of the grain of now, on MXL's TAI clock (as `mxlGetCurrentIndex`).
-fn tai_index(gn: u64, gd: u64) -> u64 {
-    let mut ts = libc::timespec {
-        tv_sec: 0,
-        tv_nsec: 0,
-    };
-    // SAFETY: clock_gettime writes the timespec it is given.
-    unsafe { libc::clock_gettime(libc::CLOCK_TAI, &mut ts) };
-    let ns = ts.tv_sec as i128 * 1_000_000_000 + ts.tv_nsec as i128;
-    ((ns * gn as i128 + 500_000_000 * gd as i128) / (1_000_000_000 * gd.max(1) as i128)) as u64
-}
 
 /// Sets the flag when dropped.
 struct Ends(Arc<AtomicBool>);
