@@ -3,11 +3,10 @@
  * by recorder then by day, the newest first. Each says until when it is kept and with whom it
  * is shared; it is played, downloaded, shared, deleted, one or several at once.
  */
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useDisplayPref } from '../displayPrefs';
 import { useShallow } from 'zustand/react/shallow';
-import { AudioLines, CalendarClock, Check, Clapperboard, Download, Globe2, Hourglass, Lock, Play, Scissors, Search, Share2, Trash2, Upload, UsersRound, X } from 'lucide-react';
-import { navigate } from '../router';
+import { AudioLines, CalendarClock, Check, CheckCheck, Clapperboard, Download, Globe2, Hourglass, ListChecks, Lock, Play, Search, Share2, Trash2, Upload, UsersRound, X } from 'lucide-react';
 import { api, can, useApp, useChanged } from '../store';
 import { lang, locale, t, tn } from '../i18n';
 import { confirmDialog } from '../ui/dialogs';
@@ -58,6 +57,26 @@ export function Clips() {
   const [tab, setTab] = useDisplayPref<Tab>('clips.tab', 'mine');
   const [open, setOpen] = useState<Clip | null>(null);
   const [curId, setCurId] = useDisplayPref<string>('clips.cur', '');
+  /** Choosing several clips: a click adds or takes away (else Ctrl / ⌘ + click; Shift + click: from the last one). */
+  const [selecting, setSelecting] = useState(false);
+  const [anchor, setAnchor] = useState<string | null>(null);
+  const listIds = useRef<string[]>([]);
+  // Ctrl / ⌘ + A: every clip shown (not while typing); Escape: the choice ends.
+  useEffect(() => {
+    const on = (e: KeyboardEvent) => {
+      const typing = (e.target as HTMLElement | null)?.closest?.('input, textarea, select, [contenteditable="true"]');
+      if (typing || open || sharing) return;
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') {
+        e.preventDefault();
+        setPicked(new Set(listIds.current));
+      } else if (e.key === 'Escape' && (picked.size || selecting)) {
+        setPicked(new Set());
+        setSelecting(false);
+      }
+    };
+    addEventListener('keydown', on);
+    return () => removeEventListener('keydown', on);
+  });
   const [sharing, setSharing] = useState<Clip[] | null>(null);
   /** The clips ticked, for actions on several at once. */
   const [picked, setPicked] = useState<Set<string>>(() => new Set());
@@ -167,7 +186,33 @@ export function Clips() {
   ];
   // The newest first; the clip shown on the right: the one clicked, else the first.
   const list = [...shown].sort((a, b) => b.start - a.start);
+  listIds.current = list.map((c) => c.id);
   const cur = list.find((c) => c.id === curId) ?? list[0] ?? null;
+  const choosing = selecting || picked.size > 0;
+  const pickAll = () => setPicked(new Set(list.map((c) => c.id)));
+  const endChoosing = () => {
+    setPicked(new Set());
+    setSelecting(false);
+  };
+  // A click on a clip: chosen for the right panel; while choosing (or with Ctrl / ⌘), added or
+  // taken away; with Shift, every clip from the last one clicked.
+  const clickClip = (e: React.MouseEvent | React.KeyboardEvent, c: Clip) => {
+    if (e.shiftKey && anchor) {
+      const a = list.findIndex((x) => x.id === anchor);
+      const b = list.findIndex((x) => x.id === c.id);
+      if (a >= 0 && b >= 0) {
+        toggle(list.slice(Math.min(a, b), Math.max(a, b) + 1).map((x) => x.id), true);
+        return;
+      }
+    }
+    if (choosing || e.ctrlKey || e.metaKey) {
+      toggle([c.id], !picked.has(c.id));
+      setAnchor(c.id);
+      return;
+    }
+    setCurId(c.id);
+    setAnchor(c.id);
+  };
   // A clip's state, on its picture: its sends (sent, failed, under way), else ready.
   const stateOf = (c: Clip): { cls: string; text: string } => {
     const js = sendsOf(c.id);
@@ -181,29 +226,23 @@ export function Clips() {
     <div className="cl">
       <div className="cl-body">
         <section className="cl-main" aria-label={t('Clips')}>
-          <div className="cl-bar">
-            <div className="cl-seg" role="tablist">
-              {tabs.map((x) => (
-                <button key={x.id} type="button" role="tab" aria-selected={tab === x.id} className={tab === x.id ? 'on' : ''} onClick={() => setTab(x.id)}>
-                  {x.id === 'mine' ? <Clapperboard size={13} /> : x.id === 'shared' ? <UsersRound size={13} /> : <Globe2 size={13} />}
-                  {x.label} <small>{x.n}</small>
+          {choosing ? (
+            <div className="cl-bar cl-choosing">
+              <button type="button" className="icon-btn ghost" data-tip={t('Done')} aria-label={t('Done')} onClick={endChoosing}>
+                <X size={15} />
+              </button>
+              <strong>{picked.size ? tn(picked.size, '{n} clip selected', '{n} clips selected') : t('Click the clips to choose them')}</strong>
+              {picked.size > 0 && <span className="muted">{size(pickedClips.reduce((a, c) => a + c.size, 0), locale(), fr)}</span>}
+              {picked.size < list.length ? (
+                <button type="button" className="btn small ghost" onClick={pickAll}>
+                  <CheckCheck size={13} /> {t('Select all ({n})', { n: list.length })}
                 </button>
-              ))}
-            </div>
-            <label className="search cl-search">
-              <Search size={14} />
-              <input value={q} placeholder={t('Search clips')} onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => e.stopPropagation()} />
-            </label>
-            <span className="spacer" />
-            <span className="muted cl-count">
-              {tn(list.length, '{n} clip', '{n} clips')} · {size(list.reduce((n, c) => n + c.size, 0), locale(), fr)}
-            </span>
-          </div>
-          {picked.size > 0 && (
-            <div className="sc-selbar cl-selbar">
-              <strong>{tn(picked.size, '{n} clip selected', '{n} clips selected')}</strong>
-              <span className="muted">{size(pickedClips.reduce((a, c) => a + c.size, 0), locale(), fr)}</span>
-              <div className="spacer" />
+              ) : (
+                <button type="button" className="btn small ghost" onClick={() => setPicked(new Set())}>
+                  {t('Select none')}
+                </button>
+              )}
+              <span className="spacer" />
               {pickedClips.some(mayDownload) && (
                 <button type="button" className="btn small" onClick={downloadMany}>
                   <Download size={13} /> {t('Download')}
@@ -224,9 +263,30 @@ export function Clips() {
                   <Trash2 size={13} /> {t('Delete')}
                 </button>
               )}
-              <button type="button" className="icon-btn ghost" data-tip={t('Clear the selection')} onClick={() => setPicked(new Set())}>
-                <X size={14} />
-              </button>
+            </div>
+          ) : (
+            <div className="cl-bar">
+              <div className="cl-seg" role="tablist">
+                {tabs.map((x) => (
+                  <button key={x.id} type="button" role="tab" aria-selected={tab === x.id} className={tab === x.id ? 'on' : ''} onClick={() => setTab(x.id)}>
+                    {x.id === 'mine' ? <Clapperboard size={13} /> : x.id === 'shared' ? <UsersRound size={13} /> : <Globe2 size={13} />}
+                    {x.label} <small>{x.n}</small>
+                  </button>
+                ))}
+              </div>
+              <label className="search cl-search">
+                <Search size={14} />
+                <input value={q} placeholder={t('Search clips')} onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => e.stopPropagation()} />
+              </label>
+              <span className="spacer" />
+              <span className="muted cl-count">
+                {tn(list.length, '{n} clip', '{n} clips')} · {size(list.reduce((n, c) => n + c.size, 0), locale(), fr)}
+              </span>
+              {list.length > 0 && (
+                <button type="button" className="btn small" data-tip={t('Ctrl / ⌘ + click: one more · Shift + click: a run · Ctrl / ⌘ + A: all')} onClick={() => setSelecting(true)}>
+                  <ListChecks size={13} /> {t('Select')}
+                </button>
+              )}
             </div>
           )}
           <div className="cl-scroll">
@@ -245,21 +305,22 @@ export function Clips() {
                       key={c.id}
                       role="button"
                       tabIndex={0}
-                      className={`cl-card ${cur?.id === c.id ? 'on' : ''} ${picked.has(c.id) ? 'picked' : ''}`}
-                      onClick={() => setCurId(c.id)}
-                      onDoubleClick={() => setOpen(c)}
+                      aria-pressed={choosing ? picked.has(c.id) : undefined}
+                      className={`cl-card ${!choosing && cur?.id === c.id ? 'on' : ''} ${choosing ? 'choosing' : ''} ${picked.has(c.id) ? 'picked' : ''}`}
+                      onClick={(e) => clickClip(e, c)}
+                      onDoubleClick={() => !choosing && setOpen(c)}
                       onKeyDown={(e) => {
                         if (e.key === 'Enter') setOpen(c);
                         else if (e.key === ' ') {
                           e.preventDefault();
-                          setCurId(c.id);
+                          clickClip(e, c);
                         }
                       }}
                       onContextMenu={(e) =>
                         openContextMenu(e, [
                           { note: c.name },
                           { label: t('Play'), icon: <Play size={14} />, onClick: () => setOpen(c) },
-                          { label: t('Open in Extraction'), icon: <Scissors size={14} />, onClick: () => void navigate(`/extract/${c.recorder}?at=${c.start}`) },
+                          { label: picked.has(c.id) ? t('Take out of the selection') : t('Add to the selection'), icon: <ListChecks size={14} />, onClick: () => toggle([c.id], !picked.has(c.id)) },
                           ...(mayShare(c) ? [{ label: t('Share'), icon: <Share2 size={14} />, onClick: () => setSharing([c]) }] : []),
                           ...(mayDelete(c) ? ['sep' as const, { label: t('Delete'), icon: <Trash2 size={14} />, danger: true, onClick: () => void remove(c) }] : []),
                         ])
@@ -275,14 +336,11 @@ export function Clips() {
                         )}
                         <span className={`cl-badge ${st.cls}`}>{st.text}</span>
                         <span className="cl-dur mono">{c.kind === 'image' ? t('Image') : duration(c.frames, fps)}</span>
-                        <input
-                          type="checkbox"
-                          className="cl-tick"
-                          checked={picked.has(c.id)}
-                          aria-label={t('Select “{name}”', { name: c.name })}
-                          onClick={(e) => e.stopPropagation()}
-                          onChange={(e) => toggle([c.id], e.target.checked)}
-                        />
+                        {choosing && (
+                          <span className="cl-mark" aria-hidden="true">
+                            {picked.has(c.id) && <Check size={13} strokeWidth={3} />}
+                          </span>
+                        )}
                       </div>
                       <div className="cl-txt">
                         <strong title={c.name}>{c.name}</strong>
@@ -405,9 +463,6 @@ function Inspector(p: { c: Clip; timezone: string; now: number; groups: Group[];
               <Share2 size={14} /> {t('Share')}
             </button>
           )}
-          <button type="button" className="btn" onClick={() => void navigate(`/extract/${c.recorder}?at=${c.start}`)}>
-            <Scissors size={14} /> {t('Open in Extraction')}
-          </button>
         </div>
       </div>
       <div className="cl-insp-sends">

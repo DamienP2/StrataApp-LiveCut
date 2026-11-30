@@ -638,5 +638,12 @@ export const business: Record<string, string> = {
   'The chosen clip': 'L’extrait choisi',
   'Not sent yet': 'Pas encore envoyé',
   'Delete the clip': 'Supprimer l’extrait',
-  'Select “{name}”': 'Sélectionner « {name} »',
+  'Click the clips to choose them': 'Clique sur les extraits pour les choisir',
+  'Select all ({n})': 'Tout sélectionner ({n})',
+  'Select none': 'Tout désélectionner',
+  Done: 'Terminer',
+  Select: 'Sélectionner',
+  'Ctrl / ⌘ + click: one more · Shift + click: a run · Ctrl / ⌘ + A: all': 'Ctrl / ⌘ + clic : un de plus · Maj + clic : une suite · Ctrl / ⌘ + A : tout',
+  'Take out of the selection': 'Retirer de la sélection',
+  'Add to the selection': 'Ajouter à la sélection',
 };

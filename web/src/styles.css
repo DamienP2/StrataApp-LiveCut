@@ -1966,14 +1966,20 @@ th .gr-ico, .gr-opt .gr-ico { width: 22px; height: 22px; border-radius: 6px; }
 .cl-seg small { font-size: 10.5px; color: var(--text-3); font-weight: 600; }
 .cl-search { width: 300px; }
 .cl-count { font-size: 12px; }
-.cl-selbar { margin: 10px 16px 0; }
 .cl-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 14px 16px 20px; }
 .cl-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 14px; }
 .cl-card { border: 1px solid var(--line); border-radius: 10px; background: var(--panel); overflow: hidden; cursor: pointer; outline: none; }
 .cl-card:hover { border-color: var(--line-2); }
 .cl-card:focus-visible { box-shadow: 0 0 0 2px var(--accent); }
-.cl-card.on { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
-.cl-card.picked { background: var(--panel-3); }
+.cl-card.on { border-color: var(--line-2); background: var(--panel-3); }
+.cl-card.on .cl-txt strong { color: var(--text); }
+.cl-card.choosing .cl-pic img { transition: opacity 0.12s; }
+.cl-card.picked { background: var(--panel-3); border-color: var(--line-2); }
+.cl-card.picked .cl-pic img { opacity: 0.55; }
+.cl-mark { position: absolute; right: 7px; top: 7px; width: 20px; height: 20px; border-radius: 50%; border: 2px solid #fffc; background: #0008; display: grid; place-items: center; color: #0b0c12; box-sizing: border-box; }
+.cl-card.picked .cl-mark { background: #fff; border-color: #fff; }
+.cl-choosing { background: var(--panel-3); }
+.cl-choosing strong { font-size: 13px; }
 .cl-pic { position: relative; aspect-ratio: 16 / 9; background: #05060a; }
 .cl-pic img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .cl-sound { position: absolute; inset: 0; display: grid; place-items: center; color: var(--accent-2); background: linear-gradient(160deg, #1c2340, #0b0c12); }
@@ -1982,8 +1988,6 @@ th .gr-ico, .gr-opt .gr-ico { width: 22px; height: 22px; border-radius: 6px; }
 .cl-badge.run { background: #1a1f33; color: #bfcaff; }
 .cl-badge.err { background: #3a2a0e; color: #f5a524; }
 .cl-dur { position: absolute; right: 6px; bottom: 6px; font-size: 10.5px; padding: 1px 5px; border-radius: 3px; background: #000b; color: #fff; }
-.cl-tick { position: absolute; right: 6px; top: 6px; margin: 0; width: 16px; height: 16px; opacity: 0; transition: opacity 0.12s; }
-.cl-card:hover .cl-tick, .cl-card.picked .cl-tick, .cl-tick:focus-visible { opacity: 1; }
 .cl-txt { padding: 8px 10px; display: flex; flex-direction: column; gap: 3px; min-width: 0; }
 .cl-txt strong { font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .cl-txt .mono { font-size: 11px; color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -2005,3 +2009,5 @@ th .gr-ico, .gr-opt .gr-ico { width: 22px; height: 22px; border-radius: 6px; }
 .cl-insp-foot { border-top: 1px solid var(--line); padding: 10px 14px; }
 .cl-none { padding: 20px; }
 .cl .cr-tabs > button img { max-height: 14px; }
+/* La source choisie (Extraction) : sans bleu, comme une ligne choisie de Probe. */
+.lib-nav-item.sc-grp-it.on { background: var(--panel-3); color: var(--text); box-shadow: inset 2px 0 0 var(--text-3); }
