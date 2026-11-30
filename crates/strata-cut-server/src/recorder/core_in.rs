@@ -277,6 +277,7 @@ pub fn encoder_args(
     video: &Path,
     audio: &Path,
     out: &Path,
+    nvenc: bool,
 ) -> Vec<String> {
     let s = crate::util::strs;
     let kbps = (c.bitrate * 1000.0).round() as u32;
@@ -330,17 +331,16 @@ pub fn encoder_args(
         "format=yuv420p"
     };
     let gop = ((v.rate.0 as f64 / v.rate.1.max(1) as f64).round() as u32).clamp(1, 120);
-    a.extend(s(&[
-        "-map",
-        "0:v",
-        "-vf",
-        vf,
-        "-c:v",
-        "libx264",
-        "-preset",
-        "superfast",
-    ]));
-    a.extend(super::rate_args(kbps, c.cbr));
+    a.extend(s(&["-map", "0:v", "-vf", vf]));
+    if nvenc {
+        // The NVIDIA card (NVENC): the processors are left alone. Same rates as x264 (a
+        // constant quality under the ceiling, or CBR).
+        a.extend(s(&["-c:v", "h264_nvenc", "-preset", "p4", "-profile:v", "high"]));
+        a.extend(nvenc_rate_args(kbps, c.cbr));
+    } else {
+        a.extend(s(&["-c:v", "libx264", "-preset", "superfast"]));
+        a.extend(super::rate_args(kbps, c.cbr));
+    }
     a.extend(s(&["-g", &gop.to_string()]));
     if v.interlaced {
         a.extend(s(&["-flags", "+ildct+ilme", "-top", "1"]));
@@ -368,6 +368,16 @@ pub fn encoder_args(
         &out.to_string_lossy(),
     ]));
     a
+}
+
+/// NVENC's rates: a constant quality (about x264's CRF 20) under the ceiling, or CBR.
+fn nvenc_rate_args(kbps: u32, cbr: bool) -> Vec<String> {
+    let k = format!("{kbps}k");
+    if cbr {
+        crate::util::strs(&["-rc", "cbr", "-b:v", &k, "-maxrate", &k, "-bufsize", &k])
+    } else {
+        crate::util::strs(&["-rc", "vbr", "-cq", "21", "-b:v", "0", "-maxrate", &k, "-bufsize", &format!("{}k", kbps * 2)])
+    }
 }
 
 /// A black v210 picture.
@@ -772,7 +782,7 @@ mod tests {
             interlaced: true,
         };
         let a =
-            encoder_args(&c, &v, 4, Path::new("/v"), Path::new("/a"), Path::new("/o")).join(" ");
+            encoder_args(&c, &v, 4, Path::new("/v"), Path::new("/a"), Path::new("/o"), false).join(" ");
         assert!(
             a.contains("-f v210 -video_size 1920x1080 -framerate 25/1 -i /v"),
             "{a}"
@@ -781,5 +791,17 @@ mod tests {
         assert!(a.contains("setfield=tff") && a.contains("+ildct+ilme"));
         assert!(a.contains("[1:a]pan=stereo|c0=c0|c1=c1[a0];[1:a]pan=stereo|c0=c2|c1=c3[a1]"));
         assert!(a.ends_with("-f mpegts -muxdelay 0 -y /o"));
+        assert!(a.contains("libx264") && !a.contains("nvenc"));
+        // The NVIDIA card: the same picture, interlaced, at the same rates.
+        let n = encoder_args(&c, &v, 4, Path::new("/v"), Path::new("/a"), Path::new("/o"), true).join(" ");
+        assert!(n.contains("-c:v h264_nvenc -preset p4") && !n.contains("libx264"), "{n}");
+        assert!(n.contains("-rc vbr -cq 21 -b:v 0 -maxrate 20000k -bufsize 40000k"), "{n}");
+        assert!(n.contains("+ildct+ilme -top 1"), "{n}");
+    }
+
+    #[test]
+    fn nvenc_refusals_fall_back_to_x264() {
+        crate::core::nvenc_said("[h264_nvenc @ 0x1] Interlaced encoding is not supported. Supported level: 0", true);
+        crate::core::nvenc_said("frame=  100 fps= 25", false);
     }
 }

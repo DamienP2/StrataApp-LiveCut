@@ -500,7 +500,12 @@ async fn record_once(m: &Arc<Manager>, rec: &Arc<Rec>, cfg: &RecorderConfig, cfg
                 r.format(),
                 if r.silent { " (no sound)" } else { "" }
             );
-            let args = super::core_in::encoder_args(cfg, &r.video, r.channels, &video, &sound, &ts);
+            let interlaced = r.video.interlaced;
+            let nvenc = tokio::task::spawn_blocking(move || crate::core::nvenc(interlaced)).await.unwrap_or(false);
+            let args = super::core_in::encoder_args(cfg, &r.video, r.channels, &video, &sound, &ts, nvenc);
+            if nvenc {
+                tracing::info!("{}: encoded by the NVIDIA card (NVENC)", cfg.name);
+            }
             tracing::debug!("{}: encoder: ffmpeg {}", cfg.name, args.join(" "));
             let spawned = Command::new(&m.ffmpeg).args(&args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).kill_on_drop(true).spawn();
             if let Ok(c) = &spawned {
@@ -514,6 +519,9 @@ async fn record_once(m: &Arc<Manager>, rec: &Arc<Rec>, cfg: &RecorderConfig, cfg
                             let mut lines = tokio::io::BufReader::new(err).lines();
                             while let Ok(Some(l)) = lines.next_line().await {
                                 tracing::debug!("{name}: encoder: {l}");
+                                if nvenc {
+                                    crate::core::nvenc_said(&l, interlaced);
+                                }
                                 let mut q = clog.lock().unwrap();
                                 q.push_back(l);
                                 if q.len() > 30 {

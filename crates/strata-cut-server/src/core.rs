@@ -287,6 +287,19 @@ impl Core {
         Ok(v)
     }
 
+    /// Une carte NVIDIA prête à encoder le H.264 (`/api/hardware/shared`, `gpus`).
+    pub fn has_nvenc(&self) -> bool {
+        self.shared().is_ok_and(|s| {
+            s["gpus"].as_array().is_some_and(|g| {
+                g.iter().any(|g| {
+                    g["api"].as_str() == Some("nvenc")
+                        && g["ready"].as_bool() == Some(true)
+                        && g["encode"].as_array().is_some_and(|e| e.iter().any(|c| c.as_str() == Some("h264")))
+                })
+            })
+        })
+    }
+
     /// Le flux d'origine d'un flux réseau reçu par le Core (`udp://127.0.0.1:<port>`, en TS), s'il
     /// le remet en local.
     pub fn relay_of(&self, key: &str) -> Option<String> {
@@ -449,6 +462,35 @@ pub fn encode(s: &str) -> String {
             _ => format!("%{b:02X}"),
         })
         .collect()
+}
+
+/// NVENC refusé ici (pilote, carte) : x264 jusqu'au redémarrage de LiveCut. `NVENC_NO_FIELDS` :
+/// la carte n'encode pas l'entrelacé (x264 pour les sources entrelacées seulement).
+static NVENC_FAILED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static NVENC_NO_FIELDS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// L'image d'une source du Core encodée par la carte NVIDIA (NVENC) : la carte est là, prête, et
+/// n'a pas refusé.
+pub fn nvenc(interlaced: bool) -> bool {
+    use std::sync::atomic::Ordering::Relaxed;
+    !NVENC_FAILED.load(Relaxed) && !(interlaced && NVENC_NO_FIELDS.load(Relaxed)) && core().has_nvenc()
+}
+
+/// Une ligne du journal d'un encodeur NVENC : s'il refuse, les prochains essais passent par x264.
+pub fn nvenc_said(line: &str, interlaced: bool) {
+    use std::sync::atomic::Ordering::Relaxed;
+    let l = line.to_ascii_lowercase();
+    if interlaced && l.contains("interlace") && (l.contains("not supported") || l.contains("unsupported")) {
+        if !NVENC_NO_FIELDS.swap(true, Relaxed) {
+            tracing::warn!("NVENC cannot encode interlaced pictures here: x264 for interlaced sources");
+        }
+    } else {
+        let about = l.contains("nvenc") || l.contains("cuda") || l.contains("error while opening encoder") || l.contains("could not open encoder");
+        let refused = ["fail", "error", "cannot", "no capable", "not found", "could not"].iter().any(|w| l.contains(w));
+        if about && refused && !NVENC_FAILED.swap(true, Relaxed) {
+            tracing::warn!("NVENC refused ({line}): x264 from now on");
+        }
+    }
 }
 
 #[cfg(test)]
