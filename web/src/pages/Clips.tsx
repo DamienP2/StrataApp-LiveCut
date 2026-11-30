@@ -6,7 +6,8 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useDisplayPref } from '../displayPrefs';
 import { useShallow } from 'zustand/react/shallow';
-import { AudioLines, CalendarClock, Camera, Check, Clapperboard, Film, Download, Globe2, Hourglass, Lock, Play, Search, Share2, Trash2, Upload, UsersRound, X } from 'lucide-react';
+import { AudioLines, CalendarClock, Check, Clapperboard, Download, Globe2, Hourglass, Lock, Play, Scissors, Search, Share2, Trash2, Upload, UsersRound, X } from 'lucide-react';
+import { navigate } from '../router';
 import { api, can, useApp, useChanged } from '../store';
 import { lang, locale, t, tn } from '../i18n';
 import { confirmDialog } from '../ui/dialogs';
@@ -56,6 +57,7 @@ export function Clips() {
   const [source, setSource] = useDisplayPref<string | null>('clips.source', null);
   const [tab, setTab] = useDisplayPref<Tab>('clips.tab', 'mine');
   const [open, setOpen] = useState<Clip | null>(null);
+  const [curId, setCurId] = useDisplayPref<string>('clips.cur', '');
   const [sharing, setSharing] = useState<Clip[] | null>(null);
   /** The clips ticked, for actions on several at once. */
   const [picked, setPicked] = useState<Set<string>>(() => new Set());
@@ -108,13 +110,6 @@ export function Clips() {
   const mayDownload = (c: Clip) => admin || !!c.may?.download;
   const mayUpload = (c: Clip) => admin || !!c.may?.upload;
 
-  // By recorder (the one with the newest clip first), then by day, the newest first.
-  const byRecorder = [...new Set(shown.map((c) => c.recorder))]
-    .map((id) => {
-      const list = shown.filter((c) => c.recorder === id).sort((a, b) => b.start - a.start);
-      return { id, name: list[0].recorderName, list, size: list.reduce((a, c) => a + c.size, 0) };
-    })
-    .sort((a, b) => b.list[0].start - a.list[0].start);
   const toggle = (ids: string[], on: boolean) =>
     setPicked((p) => {
       const next = new Set(p);
@@ -170,281 +165,274 @@ export function Clips() {
     { id: 'shared', label: t('Shared with me'), n: count.shared },
     ...(seesAll ? [{ id: 'all' as Tab, label: t('All clips'), n: count.all }] : []),
   ];
+  // The newest first; the clip shown on the right: the one clicked, else the first.
+  const list = [...shown].sort((a, b) => b.start - a.start);
+  const cur = list.find((c) => c.id === curId) ?? list[0] ?? null;
+  // A clip's state, on its picture: its sends (sent, failed, under way), else ready.
+  const stateOf = (c: Clip): { cls: string; text: string } => {
+    const js = sendsOf(c.id);
+    if (js.some((j) => j.state === 'running' || j.state === 'queued')) return { cls: 'run', text: t('Sending') };
+    if (js.some((j) => j.state === 'error')) return { cls: 'err', text: t('Send failed') };
+    if (js.some((j) => j.state === 'done')) return { cls: 'sent', text: t('Sent') };
+    return { cls: 'ok', text: t('Ready') };
+  };
 
   return (
-    <div className="library">
-      <div className="library-inner wide sc-clips">
-        <div className="settings-head">
-          <div>
-            <h1>{t('Clips')}</h1>
-            <p className="muted">
-              {tn(inTab.length, '{n} clip', '{n} clips')} · {size(total, locale(), fr)}
-            </p>
-          </div>
-        </div>
-        <div className="sc-clips-tabs" role="tablist">
-          {tabs.map((x) => (
-            <button key={x.id} type="button" role="tab" aria-selected={tab === x.id} className={`sc-clips-tab ${tab === x.id ? 'on' : ''}`} onClick={() => setTab(x.id)}>
-              {x.id === 'mine' ? <Clapperboard size={14} /> : x.id === 'shared' ? <UsersRound size={14} /> : <Globe2 size={14} />}
-              {x.label}
-              <span className="asr-chip-n">{x.n}</span>
-            </button>
-          ))}
-        </div>
-        {inTab.length > 0 && (
-          <div className="media-toolbar">
-            <label className="search">
-              <Search size={14} />
-              <input value={q} placeholder={t('Search clips')} onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => e.stopPropagation()} />
-            </label>
-            <div className="asr-chips">
-              <button className={`asr-chip ${source === null ? 'on' : ''}`} onClick={() => setSource(null)}>
-                {t('All recorders')} <span className="asr-chip-n">{inTab.length}</span>
-              </button>
-              {sources.map(([id, name]) => (
-                <button key={id} className={`asr-chip ${source === id ? 'on' : ''}`} onClick={() => setSource(id)}>
-                  <RecLogo rec={recOf(id)} size="sm" />
-                  {name} <span className="asr-chip-n">{inTab.filter((c) => c.recorder === id).length}</span>
+    <div className="cl">
+      <div className="cl-body">
+        <section className="cl-main" aria-label={t('Clips')}>
+          <div className="cl-bar">
+            <div className="cl-seg" role="tablist">
+              {tabs.map((x) => (
+                <button key={x.id} type="button" role="tab" aria-selected={tab === x.id} className={tab === x.id ? 'on' : ''} onClick={() => setTab(x.id)}>
+                  {x.id === 'mine' ? <Clapperboard size={13} /> : x.id === 'shared' ? <UsersRound size={13} /> : <Globe2 size={13} />}
+                  {x.label} <small>{x.n}</small>
                 </button>
               ))}
             </div>
+            <label className="search cl-search">
+              <Search size={14} />
+              <input value={q} placeholder={t('Search clips')} onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => e.stopPropagation()} />
+            </label>
+            <span className="spacer" />
+            <span className="muted cl-count">
+              {tn(list.length, '{n} clip', '{n} clips')} · {size(list.reduce((n, c) => n + c.size, 0), locale(), fr)}
+            </span>
           </div>
-        )}
-        {shown.length === 0 ? (
-          <div className="empty big">
-            {q || source ? <Search size={22} /> : <Clapperboard size={22} />}
-            <p>{q || source ? t('No match') : tab === 'shared' ? t('No clip is shared with you') : t('No clip')}</p>
-          </div>
-        ) : (
-          <>
-            {picked.size > 0 && (
-              <div className="sc-selbar">
-                <strong>{tn(picked.size, '{n} clip selected', '{n} clips selected')}</strong>
-                <span className="muted">{size(pickedClips.reduce((a, c) => a + c.size, 0), locale(), fr)}</span>
-                <div className="spacer" />
-                {pickedClips.some(mayDownload) && (
-                  <button type="button" className="btn small" onClick={downloadMany}>
-                    <Download size={13} /> {t('Download')}
-                  </button>
-                )}
-                {(targets ?? []).length > 0 && pickedClips.some(mayUpload) && (
-                  <button type="button" className="btn small" onClick={(e) => sendMenu(e, pickedClips.filter(mayUpload).map((c) => c.id))}>
-                    <Upload size={13} /> {t('Send to')} ▾
-                  </button>
-                )}
-                {pickedClips.some(mayShare) && (
-                  <button type="button" className="btn small" onClick={() => setSharing(pickedClips.filter(mayShare))}>
-                    <Share2 size={13} /> {t('Share')}
-                  </button>
-                )}
-                {pickedClips.some(mayDelete) && (
-                  <button type="button" className="btn small danger" onClick={() => void removeMany()}>
-                    <Trash2 size={13} /> {t('Delete')}
-                  </button>
-                )}
-                <button type="button" className="icon-btn ghost" data-tip={t('Clear the selection')} onClick={() => setPicked(new Set())}>
-                  <X size={14} />
+          {picked.size > 0 && (
+            <div className="sc-selbar cl-selbar">
+              <strong>{tn(picked.size, '{n} clip selected', '{n} clips selected')}</strong>
+              <span className="muted">{size(pickedClips.reduce((a, c) => a + c.size, 0), locale(), fr)}</span>
+              <div className="spacer" />
+              {pickedClips.some(mayDownload) && (
+                <button type="button" className="btn small" onClick={downloadMany}>
+                  <Download size={13} /> {t('Download')}
                 </button>
+              )}
+              {(targets ?? []).length > 0 && pickedClips.some(mayUpload) && (
+                <button type="button" className="btn small" onClick={(e) => sendMenu(e, pickedClips.filter(mayUpload).map((c) => c.id))}>
+                  <Upload size={13} /> {t('Send to')} ▾
+                </button>
+              )}
+              {pickedClips.some(mayShare) && (
+                <button type="button" className="btn small" onClick={() => setSharing(pickedClips.filter(mayShare))}>
+                  <Share2 size={13} /> {t('Share')}
+                </button>
+              )}
+              {pickedClips.some(mayDelete) && (
+                <button type="button" className="btn small danger" onClick={() => void removeMany()}>
+                  <Trash2 size={13} /> {t('Delete')}
+                </button>
+              )}
+              <button type="button" className="icon-btn ghost" data-tip={t('Clear the selection')} onClick={() => setPicked(new Set())}>
+                <X size={14} />
+              </button>
+            </div>
+          )}
+          <div className="cl-scroll">
+            {list.length === 0 ? (
+              <div className="empty big">
+                {q || source ? <Search size={22} /> : <Clapperboard size={22} />}
+                <p>{q || source ? t('No match') : tab === 'shared' ? t('No clip is shared with you') : t('No clip')}</p>
               </div>
-            )}
-            {/* One table, by source: a line with the source's name (it selects all its clips), its clips under it. */}
-            <div className="sc-clip-table-wrap">
-              <table className="user-table sc-clip-table">
-                {/* The same widths for every recorder: the columns line up from one to the next. */}
-                <colgroup>
-                  <col className="c-pick" />
-                  <col className="c-clip" />
-                  <col className="c-in" />
-                  <col className="c-dur" />
-                  <col className="c-size" />
-                  <col className="c-made" />
-                  <col className="c-until" />
-                  <col className="c-share" />
-                  <col className="c-sends" />
-                  <col className="c-act" />
-                </colgroup>
-                <thead>
-                  <tr>
-                    <th>
-                      {/* Every clip shown, of every source. */}
-                      <input
-                        type="checkbox"
-                        checked={shown.length > 0 && shown.every((c) => picked.has(c.id))}
-                        aria-label={t('Select every clip')}
-                        data-tip={t('Select every clip')}
-                        ref={(el) => {
-                          if (el) el.indeterminate = shown.some((c) => picked.has(c.id)) && !shown.every((c) => picked.has(c.id));
-                        }}
-                        onChange={(e) => toggle(shown.map((c) => c.id), e.target.checked)}
-                      />
-                    </th>
-                    <th>{t('Clip')}</th>
-                    <th>{t('In')}</th>
-                    <th>{t('Duration')}</th>
-                    <th>{t('Size')}</th>
-                    <th>{t('Created')}</th>
-                    <th>{t('Valid until')}</th>
-                    <th>{t('Shared with')}</th>
-                    <th>{t('Clip sends')}</th>
-                    <th />
-                  </tr>
-                </thead>
-                {byRecorder.map((g) => {
-                  const allPicked = g.list.every((c) => picked.has(c.id));
-                  let lastDay = '';
+            ) : (
+              <div className="cl-grid">
+                {list.map((c) => {
+                  const fps = fpsOf(c.fpsNum, c.fpsDen);
+                  const st = stateOf(c);
                   return (
-                    <tbody key={g.id}>
-                      <tr className="sc-src-row">
-                        <td>
-                          <input type="checkbox" checked={allPicked} aria-label={t('Select the clips of this recorder')} ref={(el) => { if (el) el.indeterminate = !allPicked && g.list.some((c) => picked.has(c.id)); }} onChange={(e) => toggle(g.list.map((c) => c.id), e.target.checked)} />
-                        </td>
-                        <td colSpan={9}>
-                          <span className="sc-src-row-t">
-                            <RecLogo rec={recOf(g.id)} size="sm" />
-                            <strong>{g.name}</strong>
-                            <span className="muted">
-                              {tn(g.list.length, '{n} clip', '{n} clips')} · {size(g.size, locale(), fr)}
-                            </span>
+                    <div
+                      key={c.id}
+                      role="button"
+                      tabIndex={0}
+                      className={`cl-card ${cur?.id === c.id ? 'on' : ''} ${picked.has(c.id) ? 'picked' : ''}`}
+                      onClick={() => setCurId(c.id)}
+                      onDoubleClick={() => setOpen(c)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') setOpen(c);
+                        else if (e.key === ' ') {
+                          e.preventDefault();
+                          setCurId(c.id);
+                        }
+                      }}
+                      onContextMenu={(e) =>
+                        openContextMenu(e, [
+                          { note: c.name },
+                          { label: t('Play'), icon: <Play size={14} />, onClick: () => setOpen(c) },
+                          { label: t('Open in Extraction'), icon: <Scissors size={14} />, onClick: () => void navigate(`/extract/${c.recorder}?at=${c.start}`) },
+                          ...(mayShare(c) ? [{ label: t('Share'), icon: <Share2 size={14} />, onClick: () => setSharing([c]) }] : []),
+                          ...(mayDelete(c) ? ['sep' as const, { label: t('Delete'), icon: <Trash2 size={14} />, danger: true, onClick: () => void remove(c) }] : []),
+                        ])
+                      }
+                    >
+                      <div className={`cl-pic ${c.kind ?? 'video'}`}>
+                        {c.kind === 'audio' ? (
+                          <span className="cl-sound">
+                            <AudioLines size={26} />
                           </span>
-                        </td>
-                      </tr>
-                        {g.list.flatMap((c) => {
-                          const fps = fpsOf(c.fpsNum, c.fpsDen);
-                          const d = day(c.start, timezone, locale());
-                          const rows = [];
-                          if (d !== lastDay) {
-                            lastDay = d;
-                            rows.push(
-                              <tr key={`day-${d}`} className="sc-day-row">
-                                <td colSpan={10}>{d}</td>
-                              </tr>,
-                            );
-                          }
-                          const soon = c.expiresAt != null && c.expiresAt - now < 86_400_000;
-                          rows.push(
-                            <tr key={c.id} className={picked.has(c.id) ? 'picked' : ''}>
-                              <td>
-                                <input type="checkbox" checked={picked.has(c.id)} aria-label={c.name} onChange={(e) => toggle([c.id], e.target.checked)} />
-                              </td>
-                              <td>
-                                <div className="sc-clip-name sc-clip-open" onClick={() => setOpen(c)}>
-                                  <div className={`sc-mini ${c.kind ?? 'video'}`}>
-                                    {/* A sound: its icon, not a picture. */}
-                                    {c.kind === 'audio' ? (
-                                      <span className="sc-mini-sound">
-                                        <AudioLines size={22} />
-                                      </span>
-                                    ) : (
-                                      <img src={`/api/clips/${c.id}/thumb.jpg`} alt="" onError={(e) => (e.currentTarget.style.visibility = 'hidden')} />
-                                    )}
-                                    <span className="sc-mini-play">
-                                      <Play size={14} />
-                                    </span>
-                                  </div>
-                                  <span className="sc-clip-t">
-                                    <strong title={c.name}>{c.name}</strong>
-                                    <span className="sc-clip-sub">
-                                      <span className={`sc-kind-tag ${c.kind ?? 'video'}`}>
-                                        {c.kind === 'audio' ? <AudioLines size={11} /> : c.kind === 'image' ? <Camera size={11} /> : <Film size={11} />}
-                                        {c.kind === 'audio' ? t('Sound') : c.kind === 'image' ? t('Image') : t('Video')}
-                                      </span>
-                                      <span className="muted">{c.mine ? c.format : t('By {name}', { name: c.createdBy })}</span>
-                                    </span>
-                                  </span>
-                                </div>
-                              </td>
-                              <td className="num" title={d}>
-                                {timecode(c.start, fps, timezone)}
-                              </td>
-                              <td className="num">{c.kind === 'image' ? <span className="muted">{t('Image')}</span> : duration(c.frames, fps)}</td>
-                              <td className="num">{size(c.size, locale(), fr)}</td>
-                              <td className="muted" title={c.createdBy}>
-                                {ago(c.createdAt, now, timezone)}
-                              </td>
-                              <td className={soon ? 'sc-until soon' : 'sc-until'}>
-                                {c.expiresAt != null ? (
-                                  <>
-                                    <span>
-                                      {day(c.expiresAt, timezone, locale())} {clock(c.expiresAt, timezone).slice(0, 5)}
-                                    </span>
-                                    <span className="muted">{within(c.expiresAt, now)}</span>
-                                  </>
-                                ) : (
-                                  <span className="muted">{t('No limit')}</span>
-                                )}
-                              </td>
-                              <td>
-                                {mayShare(c) ? (
-                                  <button type="button" className={`sc-share-chip ${c.share?.all ? 'all' : c.share?.groups.length ? 'groups' : ''}`} title={t('Share')} onClick={() => setSharing([c])}>
-                                    {c.share?.all ? <Globe2 size={12} /> : c.share?.groups.length ? <UsersRound size={12} /> : <Lock size={12} />}
-                                    <span>{shareText(c, groups)}</span>
-                                  </button>
-                                ) : (
-                                  <span className="sc-share-chip ro">
-                                    <UsersRound size={12} />
-                                    <span>{shareText(c, groups)}</span>
-                                  </span>
-                                )}
-                              </td>
-                              <td>
-                                <div className="snd-chips-row">
-                                  {sendsOf(c.id).map((j) => (
-                                    <button
-                                      key={j.id}
-                                      type="button"
-                                      className={`snd-st ${j.state}`}
-                                      title={j.state === 'error' ? `${t(j.message)} · ${t('Retry')}` : j.remote}
-                                      disabled={j.state !== 'error' || !j.mine}
-                                      onClick={() => void retrySend(j)}
-                                    >
-                                      {j.state === 'done' ? <Check size={11} /> : j.state === 'error' ? <X size={11} /> : j.state === 'queued' ? <Hourglass size={11} /> : <Upload size={11} />}
-                                      {j.targetName}
-                                      {j.state === 'running' && <span className="mono"> {sendStateText(j)}</span>}
-                                    </button>
-                                  ))}
-                                </div>
-                              </td>
-                              <td className="sc-clip-acts">
-                                <button className="icon-btn ghost" title={t('Play')} onClick={() => setOpen(c)}>
-                                  <Play size={14} />
-                                </button>
-                                {(targets ?? []).length > 0 && mayUpload(c) && (
-                                  <button className="icon-btn ghost" title={t('Send to')} onClick={(e) => sendMenu(e, [c.id])}>
-                                    <Upload size={14} />
-                                  </button>
-                                )}
-                                {mayDownload(c) && (
-                                  <a className="icon-btn ghost" title={t('Download')} href={`/api/clips/${c.id}/download`}>
-                                    <Download size={14} />
-                                  </a>
-                                )}
-                                {mayDelete(c) && (
-                                  <button className="icon-btn ghost" title={t('Delete')} onClick={() => void remove(c)}>
-                                    <Trash2 size={14} />
-                                  </button>
-                                )}
-                              </td>
-                            </tr>,
-                          );
-                          return rows;
-                        })}
-                    </tbody>
+                        ) : (
+                          <img src={`/api/clips/${c.id}/thumb.jpg`} alt="" loading="lazy" onError={(e) => (e.currentTarget.style.visibility = 'hidden')} />
+                        )}
+                        <span className={`cl-badge ${st.cls}`}>{st.text}</span>
+                        <span className="cl-dur mono">{c.kind === 'image' ? t('Image') : duration(c.frames, fps)}</span>
+                        <input
+                          type="checkbox"
+                          className="cl-tick"
+                          checked={picked.has(c.id)}
+                          aria-label={t('Select “{name}”', { name: c.name })}
+                          onClick={(e) => e.stopPropagation()}
+                          onChange={(e) => toggle([c.id], e.target.checked)}
+                        />
+                      </div>
+                      <div className="cl-txt">
+                        <strong title={c.name}>{c.name}</strong>
+                        <span className="mono">
+                          {c.recorderName} · {clock(c.start, timezone).slice(0, 5)}
+                        </span>
+                      </div>
+                    </div>
                   );
                 })}
-              </table>
-            </div>
-          </>
-        )}
-        {inTab.some((c) => c.expiresAt != null) && (
-          <p className="muted sc-clips-note">
-            <CalendarClock size={13} /> {t('The clips are deleted by themselves at the end of their validity (Système › Stockage).')}
-          </p>
-        )}
+              </div>
+            )}
+            {inTab.some((c) => c.expiresAt != null) && (
+              <p className="muted sc-clips-note">
+                <CalendarClock size={13} /> {t('The clips are deleted by themselves at the end of their validity (Système › Stockage).')}
+              </p>
+            )}
+          </div>
+        </section>
+
+        <aside className="cl-insp" aria-label={t('The chosen clip')}>
+          {cur ? (
+            <Inspector
+              c={cur}
+              timezone={timezone}
+              now={now}
+              groups={groups}
+              sends={sendsOf(cur.id)}
+              mayShare={mayShare(cur)}
+              mayDelete={mayDelete(cur)}
+              mayDownload={mayDownload(cur)}
+              maySend={(targets ?? []).length > 0 && mayUpload(cur)}
+              onPlay={() => setOpen(cur)}
+              onSend={(e) => sendMenu(e, [cur.id])}
+              onShare={() => setSharing([cur])}
+              onDelete={() => void remove(cur)}
+            />
+          ) : (
+            <p className="muted cl-none">{t('Choose a clip')}</p>
+          )}
+        </aside>
       </div>
+
+      <nav className="cr-tabs" aria-label={t('Sources')}>
+        <button type="button" className={source === null ? 'on' : ''} onClick={() => setSource(null)}>
+          {t('All sources')} <small>{inTab.length}</small>
+        </button>
+        {sources.map(([id, name]) => (
+          <button key={id} type="button" className={source === id ? 'on' : ''} onClick={() => setSource(id)}>
+            <RecLogo rec={recOf(id)} size="sm" />
+            {name} <small>{inTab.filter((c) => c.recorder === id).length}</small>
+          </button>
+        ))}
+        <span className="spacer" />
+        <span className="cr-hint">{size(total, locale(), fr)}</span>
+      </nav>
       <SendsPanel sends={sends} />
       {open && <ClipPlayer clip={open} onClose={() => setOpen(null)} />}
       {sharing && <ShareModal clips={sharing} groups={groups} onClose={() => setSharing(null)} onDone={() => void load()} />}
     </div>
+  );
+}
+
+/** The chosen clip, on the right: its picture (a click plays it), what it is, what is done with it. */
+function Inspector(p: { c: Clip; timezone: string; now: number; groups: Group[]; sends: SendJob[]; mayShare: boolean; mayDelete: boolean; mayDownload: boolean; maySend: boolean; onPlay: () => void; onSend: (e: React.MouseEvent) => void; onShare: () => void; onDelete: () => void }) {
+  const { c, timezone, now } = p;
+  const fps = fpsOf(c.fpsNum, c.fpsDen);
+  const fr = lang() === 'fr';
+  return (
+    <>
+      <div className="cl-insp-top">
+        <button type="button" className={`cl-insp-pic ${c.kind ?? 'video'}`} onClick={p.onPlay} aria-label={t('Play')}>
+          {c.kind === 'audio' ? (
+            <span className="cl-sound">
+              <AudioLines size={34} />
+            </span>
+          ) : (
+            <img src={`/api/clips/${c.id}/thumb.jpg`} alt="" onError={(e) => (e.currentTarget.style.visibility = 'hidden')} />
+          )}
+          <span className="cl-play">
+            <Play size={20} />
+          </span>
+        </button>
+        <h2 title={c.name}>{c.name}</h2>
+        <dl className="cl-kv">
+          <dt>{t('Source')}</dt>
+          <dd>{c.recorderName}</dd>
+          <dt>{t('In')}</dt>
+          <dd className="mono">
+            {day(c.start, timezone, locale())} · {timecode(c.start, fps, timezone)}
+          </dd>
+          <dt>{t('Duration')}</dt>
+          <dd className="mono">{c.kind === 'image' ? t('Image') : duration(c.frames, fps)}</dd>
+          <dt>{t('Format')}</dt>
+          <dd className="mono">
+            {c.format} · {size(c.size, locale(), fr)}
+          </dd>
+          <dt>{t('Created')}</dt>
+          <dd>
+            {ago(c.createdAt, now, timezone)} · {c.createdBy}
+          </dd>
+          <dt>{t('Valid until')}</dt>
+          <dd>{c.expiresAt != null ? `${day(c.expiresAt, timezone, locale())} ${clock(c.expiresAt, timezone).slice(0, 5)} (${within(c.expiresAt, now)})` : t('No limit')}</dd>
+          <dt>{t('Shared with')}</dt>
+          <dd>{shareText(c, p.groups)}</dd>
+        </dl>
+        <div className="cl-acts">
+          {p.maySend && (
+            <button type="button" className="btn primary" onClick={p.onSend}>
+              <Upload size={14} /> {t('Send to')} ▾
+            </button>
+          )}
+          {p.mayDownload && (
+            <a className="btn" href={`/api/clips/${c.id}/download`}>
+              <Download size={14} /> {t('Download')}
+            </a>
+          )}
+          {p.mayShare && (
+            <button type="button" className="btn" onClick={p.onShare}>
+              <Share2 size={14} /> {t('Share')}
+            </button>
+          )}
+          <button type="button" className="btn" onClick={() => void navigate(`/extract/${c.recorder}?at=${c.start}`)}>
+            <Scissors size={14} /> {t('Open in Extraction')}
+          </button>
+        </div>
+      </div>
+      <div className="cl-insp-sends">
+        <div className="cl-lbl">{t('Clip sends')}</div>
+        {p.sends.length === 0 ? (
+          <span className="muted">{t('Not sent yet')}</span>
+        ) : (
+          p.sends.map((j) => (
+            <button key={j.id} type="button" className={`snd-st ${j.state}`} title={j.state === 'error' ? `${t(j.message)} · ${t('Retry')}` : j.remote} disabled={j.state !== 'error' || !j.mine} onClick={() => void retrySend(j)}>
+              {j.state === 'done' ? <Check size={11} /> : j.state === 'error' ? <X size={11} /> : j.state === 'queued' ? <Hourglass size={11} /> : <Upload size={11} />}
+              {j.targetName}
+              {j.state === 'running' && <span className="mono"> {sendStateText(j)}</span>}
+            </button>
+          ))
+        )}
+      </div>
+      <span className="spacer" />
+      {p.mayDelete && (
+        <div className="cl-insp-foot">
+          <button type="button" className="btn small danger" onClick={p.onDelete}>
+            <Trash2 size={13} /> {t('Delete the clip')}
+          </button>
+        </div>
+      )}
+    </>
   );
 }
 

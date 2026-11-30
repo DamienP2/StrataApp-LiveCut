@@ -8,7 +8,7 @@ import { createPortal } from 'react-dom';
 import { useDisplayPref } from '../displayPrefs';
 import { byKind, kindOf, SOURCE_KINDS } from '../ui/sourceKinds';
 import { useShallow } from 'zustand/react/shallow';
-import { CalendarClock, ChevronLeft, ChevronRight, Pencil, Plus, Trash2, TriangleAlert, Tv, WifiOff, X } from 'lucide-react';
+import { CalendarClock, ChevronLeft, ChevronRight, EyeOff, Plus, Scissors, Trash2, TriangleAlert, Tv, WifiOff, X } from 'lucide-react';
 import { api, can, serverEvents, serverNow, useApp } from '../store';
 import { locale, t, tc } from '../i18n';
 import { navigate } from '../router';
@@ -18,7 +18,7 @@ import { Dropdown } from '../ui/Dropdown';
 import { Segmented } from '../ui/fields';
 import { Field } from '../settings/ui';
 import { RecLogo } from '../ui/RecLogo';
-import { RecorderModal } from './Recorders';
+import { openContextMenu } from '../ui/ContextMenu';
 import { ContentFlags } from '../ui/ContentFlags';
 import type { Programme, Recorder, Slot } from '../types';
 import { explainGuard } from '../ui/guard';
@@ -70,48 +70,147 @@ export function Schedule() {
 
   // Every recorder can be programmed: a stopped one records during its slots.
   // A test pattern is not recorded (made live in the Streamer): not in the Régie.
-  const programmed = byKind(recorders.filter((r) => r.protocol !== 'pattern'));
-  // One kind of source only (its key), or all.
+  const all = byKind(recorders.filter((r) => r.protocol !== 'pattern'));
+  // The sources taken out of the Control Room (this browser): back with the « + ».
+  const [hidden, setHidden] = useDisplayPref<string[]>('schedule.hidden', []);
+  const programmed = all.filter((r) => !hidden.includes(r.id));
+  const status = useApp((s) => s.status);
+  const recording = (r: Recorder) => r.enabled || ['recording', 'starting'].includes(status[r.id]?.state ?? '');
+  // One kind of source only (its key), the ones recording, or all: the tabs at the bottom.
   const [kind, setKind] = useDisplayPref<string>('schedule.kind', 'all');
   const kinds = SOURCE_KINDS.filter((k) => programmed.some((r) => kindOf(r) === k.key));
-  const shown = kind === 'all' || !kinds.some((k) => k.key === kind) ? programmed : programmed.filter((r) => kindOf(r) === kind);
+  const shown = kind === 'rec' ? programmed.filter(recording) : kind === 'all' || !kinds.some((k) => k.key === kind) ? programmed : programmed.filter((r) => kindOf(r) === kind);
+  // The source shown at the top left (a click on its line).
+  const [selId, setSel] = useDisplayPref<string>('schedule.sel', '');
+  const selected = programmed.find((r) => r.id === selId) ?? shown[0] ?? programmed[0] ?? null;
   const names = useMemo(dayNames, []);
+  const hide = (r: Recorder) => {
+    setHidden((h) => [...h.filter((x) => x !== r.id), r.id]);
+    toast(t('“{name}” is no longer in the Control Room', { name: r.name }));
+  };
+  const addMenu = (e: React.MouseEvent) => {
+    const back = all.filter((r) => hidden.includes(r.id));
+    openContextMenu(
+      e,
+      back.length
+        ? [{ note: t('Sources taken out of the Control Room') }, ...back.map((r) => ({ label: r.name, icon: SOURCE_KINDS.find((k) => k.key === kindOf(r))?.icon, onClick: () => setHidden((h) => h.filter((x) => x !== r.id)) }))]
+        : [{ note: t('Every source of the Core is here') }],
+    );
+  };
   if (!slots) return <div className="loading">{t('Loading…')}</div>;
 
   return (
-    <div className="sc-plan">
-      <div className="sc-plan-main">
+    <div className="sc-plan cr">
+      <TzWarning timezone={timezone} admin={admin} />
+      <div className="cr-body">
         {programmed.length === 0 ? (
           <div className="empty big">
             <CalendarClock size={22} />
-            <p>{t('No recorder yet.')}</p>
+            <p>{all.length ? t('Every source is taken out of the Control Room: the « + » below brings them back.') : t('No recorder yet.')}</p>
           </div>
         ) : (
-          <>
-            <TzWarning timezone={timezone} admin={admin} />
-            {(kinds.length > 1 || admin) && (
-              <div className="asr-chips sc-kinds">
-                <button className={`asr-chip ${kind === 'all' || shown === programmed ? 'on' : ''}`} onClick={() => setKind('all')}>
-                  {t('All kinds')}
-                </button>
-                {kinds.map((k) => (
-                  <button key={k.key} className={`asr-chip ${kind === k.key && shown !== programmed ? 'on' : ''}`} onClick={() => setKind(kind === k.key ? 'all' : k.key)}>
-                    {k.icon} {t(k.label)} <span className="asr-chip-n">{programmed.filter((r) => kindOf(r) === k.key).length}</span>
-                  </button>
-                ))}
-                <span className="spacer" />
-                {admin && (
-                  <button type="button" className="btn primary small" onClick={() => setEdit({ slot: null })}>
-                    <Plus size={13} /> {t('New recording')}
-                  </button>
-                )}
-              </div>
-            )}
-            <Calendar recorders={shown} slots={slots} timezone={timezone} admin={admin} canRec={canRec} mayStop={mayStop} onOpen={(slot) => setEdit({ slot })} onNew={(initial) => setEdit({ slot: null, initial })} />
-          </>
+          <Calendar
+            recorders={shown}
+            slots={slots}
+            timezone={timezone}
+            admin={admin}
+            canRec={canRec}
+            mayStop={mayStop}
+            selected={selected}
+            recordingCount={programmed.filter(recording).length}
+            onSelect={(r) => setSel(r.id)}
+            onHide={hide}
+            onOpen={(slot) => setEdit({ slot })}
+            onNew={(initial) => setEdit({ slot: null, initial })}
+          />
         )}
       </div>
+      <nav className="cr-tabs" aria-label={t('Kinds of sources')}>
+        <button type="button" className={kind === 'all' || (kind !== 'rec' && shown === programmed) ? 'on' : ''} onClick={() => setKind('all')}>
+          {t('All sources')} <small>{programmed.length}</small>
+        </button>
+        {kinds.map((k) => (
+          <button key={k.key} type="button" className={kind === k.key && shown !== programmed ? 'on' : ''} onClick={() => setKind(k.key)}>
+            {k.icon} {t(k.label)} <small>{programmed.filter((r) => kindOf(r) === k.key).length}</small>
+          </button>
+        ))}
+        <button type="button" className={kind === 'rec' ? 'on' : ''} onClick={() => setKind('rec')}>
+          <span className="sc-rec" /> {t('Recording')} <small>{programmed.filter(recording).length}</small>
+        </button>
+        <button type="button" className="cr-add" aria-label={t('Bring back a source')} data-tip={t('Bring back a source')} onClick={addMenu}>
+          <Plus size={16} />
+        </button>
+        <span className="spacer" />
+        <span className="cr-hint">{t('Right click on a source: more actions')}</span>
+      </nav>
       {edit && <SlotModal slot={edit.slot} initial={edit.initial} recorders={programmed} preset={null} names={names} timezone={timezone} admin={edit.slot ? mayEdit(edit.slot) : admin} onClose={() => setEdit(null)} />}
+    </div>
+  );
+}
+
+/** The chosen source, at the top left: its picture (live while it records), what it is, what is on air. */
+function SelectedSource({ rec, timezone }: { rec: Recorder | null; timezone: string }) {
+  const st = useApp((s) => (rec ? s.status[rec.id] : undefined));
+  const [n, setN] = useState(0);
+  const [img, setImg] = useState(true);
+  const state = st?.state ?? 'off';
+  const live = state === 'recording' || state === 'starting';
+  useEffect(() => {
+    setImg(true);
+    if (!live) return;
+    const i = setInterval(() => {
+      setN((x) => x + 1);
+      setImg(true);
+    }, 2000);
+    return () => clearInterval(i);
+  }, [live, rec?.id]);
+  const [now, setNow] = useState(serverNow());
+  useEffect(() => {
+    const i = setInterval(() => setNow(serverNow()), 1000);
+    return () => clearInterval(i);
+  }, []);
+  if (!rec) return <div className="cr-sel" />;
+  const m = st?.media;
+  const rate = m && m.fpsDen ? Math.round((m.fpsNum / m.fpsDen) * (m.interlaced ? 2 : 1) * 100) / 100 : 0;
+  const fmt = m ? `${m.height}${m.interlaced ? 'i' : 'p'}${rate} · ${m.codec.toUpperCase()}${m.audioTracks ? ` · ${m.audioTracks} ${m.audioTracks > 1 ? t('tracks') : t('track')}` : ''}` : '';
+  const secs = Math.max(0, Math.floor((now - (st?.since ?? now)) / 1000));
+  const elapsed = `${String(Math.floor(secs / 3600)).padStart(2, '0')}:${String(Math.floor(secs / 60) % 60).padStart(2, '0')}:${String(secs % 60).padStart(2, '0')}`;
+  return (
+    <div className="cr-sel">
+      <div className="cr-sel-pic">
+        {img && live ? <img src={`/api/recorders/${rec.id}/thumb.jpg?v=${n}`} alt="" onError={() => setImg(false)} /> : <div className="sc-pic lost" />}
+        {state === 'recording' && (
+          <span className="cr-sel-rec">
+            <span className="sc-rec" /> REC {elapsed}
+          </span>
+        )}
+        {state === 'nosignal' && (
+          <span className="cr-sel-msg">
+            <WifiOff size={14} /> {t('No signal')}
+          </span>
+        )}
+        {!live && state !== 'nosignal' && <span className="cr-sel-msg">OFF</span>}
+        <span className="cr-sel-tc mono">{clock(now, timezone)}</span>
+      </div>
+      <div className="cr-sel-name">
+        <RecLogo rec={rec} size="sm" />
+        <b title={rec.name}>{rec.name}</b>
+        <span className="mono">{fmt}</span>
+      </div>
+      <div className="cr-sel-epg">
+        {st?.onAir ? (
+          <>
+            {st.onAir.name} <span>→ {hhmm(st.onAir.end, timezone)}</span>
+            {st.next && <span> · {t('next')} : {st.next.name}</span>}
+          </>
+        ) : st?.slot ? (
+          <>
+            {st.slot.name || t('Programmed slot')} <span>→ {hhmm(st.slot.end, timezone)}</span>
+          </>
+        ) : (
+          <span>{rec.enabled ? t('Recording all the time') : st?.nextSlot ? t('Next slot: {name} at {at}', { name: st.nextSlot.name || t('Programmed slot'), at: hhmm(st.nextSlot.start, timezone) }) : t('Not recording')}</span>
+        )}
+      </div>
     </div>
   );
 }
@@ -405,11 +504,8 @@ const recMode = (r: Recorder): RecMode => (r.enabled ? 'continuous' : r.slotsOff
 
 /** A source at the head of its line: its picture (OFF on it while it does not record), its logo
  * and name, and (as the role allows) REC | OFF: record it all the time, or stop. */
-function SourceHead({ rec, canRec, mayStop }: { rec: Recorder; canRec: boolean; mayStop: (r: Recorder) => boolean }) {
+function SourceHead({ rec, canRec, mayStop, selected, onSelect, onMenu }: { rec: Recorder; canRec: boolean; mayStop: (r: Recorder) => boolean; selected: boolean; onSelect: () => void; onMenu: (e: React.MouseEvent) => void }) {
   const st = useApp((s) => s.status[rec.id]);
-  // An admin sets the source here: its bitrate, its logo (its name and kind are the Core's).
-  const admin = useApp((s) => can.admin(s.auth?.user));
-  const [editing, setEditing] = useState(false);
   const [busy, setBusy] = useState(false);
   const setMode = async (mode: 'slots') => {
     if (mode === 'slots' && !(await confirmDialog({ title: t('Stop recording “{name}”?', { name: rec.name }), message: t('What it recorded stays in its loop.'), confirm: t('Stop'), danger: true }))) return;
@@ -444,7 +540,7 @@ function SourceHead({ rec, canRec, mayStop }: { rec: Recorder; canRec: boolean; 
     return () => clearInterval(i);
   }, [live, got]);
   return (
-    <div className="sc-cal-name sc-cal-src">
+    <div className={`sc-cal-name sc-cal-src ${selected ? 'sel' : ''}`} onClick={onSelect} onContextMenu={onMenu}>
       <div className="sc-cal-pic">
         {img && live ? <img src={`/api/recorders/${rec.id}/thumb.jpg?v=${n}`} alt="" onLoad={() => setGot(true)} onError={() => setImg(false)} /> : <div className="sc-pic lost" />}
         {!recording && !rec.enabled && state !== 'starting' && <span className="sc-pic-off">OFF</span>}
@@ -458,15 +554,9 @@ function SourceHead({ rec, canRec, mayStop }: { rec: Recorder; canRec: boolean; 
       <span className="sc-cal-info-name">
         <RecLogo rec={rec} size="sm" />
         <b title={rec.name}>{rec.name}</b>
-        {admin && (
-          <button type="button" className="icon-btn ghost sc-cal-edit" title={t('Recording settings')} aria-label={t('Recording settings')} onClick={() => setEditing(true)}>
-            <Pencil size={12} />
-          </button>
-        )}
       </span>
-      {editing && <RecorderModal rec={rec} onClose={() => setEditing(false)} />}
       {(rec.enabled ? mayStop(rec) : canRec) && (
-        <span className="sc-recseg" role="group" aria-label="REC">
+        <span className="sc-recseg" role="group" aria-label="REC" onClick={(e) => e.stopPropagation()}>
           <button type="button" className={`rec ${rec.enabled ? 'on' : ''}`} aria-pressed={rec.enabled} disabled={busy} data-tip={rec.enabled ? undefined : t('Record all the time: choose the loop')} onClick={(e) => !rec.enabled && recWithLoop(e, rec, (st?.measured ?? 0) / 1e6)}>
             <i className="dot" />
             REC
@@ -522,7 +612,8 @@ function EpgCard({ g, r, x, y, timezone, admin }: { g: Programme; r: Recorder; x
   );
 }
 
-function Calendar({ recorders, slots, timezone, admin, canRec, mayStop, onOpen, onNew }: { recorders: Recorder[]; slots: Slot[]; timezone: string; admin: boolean; canRec: boolean; mayStop: (r: Recorder) => boolean; onOpen: (s: Slot) => void; onNew: (initial: Partial<Slot>) => void }) {
+function Calendar(p: { recorders: Recorder[]; slots: Slot[]; timezone: string; admin: boolean; canRec: boolean; mayStop: (r: Recorder) => boolean; selected: Recorder | null; recordingCount: number; onSelect: (r: Recorder) => void; onHide: (r: Recorder) => void; onOpen: (s: Slot) => void; onNew: (initial: Partial<Slot>) => void }) {
+  const { recorders, slots, timezone, admin, canRec, mayStop, onOpen, onNew } = p;
   // 6 h by default (from an hour ago), 12 h, a day, a week.
   const [view, setView] = useDisplayPref<View>('schedule.view', '6h');
   const [anchor, setAnchor] = useState(() => anchorFor(view, serverNow(), timezone));
@@ -576,7 +667,7 @@ function Calendar({ recorders, slots, timezone, admin, canRec, mayStop, onOpen, 
   useEffect(() => {
     const el = grid.current;
     if (!el) return;
-    const ro = new ResizeObserver(() => setLaneW(Math.max(200, el.clientWidth - 300)));
+    const ro = new ResizeObserver(() => setLaneW(Math.max(200, el.clientWidth - 330)));
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
@@ -621,42 +712,70 @@ function Calendar({ recorders, slots, timezone, admin, canRec, mayStop, onOpen, 
   const at = (clientX: number, r: DOMRect) => from + Math.min(1, Math.max(0, (clientX - r.left) / r.width)) * span;
   const step = hourly ? 5 * 60_000 : 15 * 60_000;
   const open = (recorder: string, a: number, b: number, name = '') => onNew({ recorder, name, date: dateIn(a, timezone), days: [], start: hhmm(a, timezone), end: hhmm(b, timezone) });
+  const coming = occ.filter((o) => o.enabled !== false && o.start > now).length;
+  const selSt = useApp((s) => (p.selected ? s.status[p.selected.id] : undefined));
+  const kept = p.selected ? (selSt?.oldest ? Math.max(0, Math.round((now - selSt.oldest) / 3_600_000)) : 0) : 0;
 
   return (
-    <div className="sc-cal">
-      <div className="sc-cal-head">
-        <button className="icon-btn ghost" title={t('Before')} onClick={() => go(-1)}>
-          <ChevronLeft size={16} />
-        </button>
-        <button className="btn small" onClick={() => setAnchor(anchorFor(view, serverNow(), timezone))}>
-          {t('Now')}
-        </button>
-        <button className="icon-btn ghost" title={t('After')} onClick={() => go(1)}>
-          <ChevronRight size={16} />
-        </button>
-        <strong className="sc-cal-range">{label}</strong>
-        <div className="spacer" />
-        {/* What the marks in the rows are. */}
-        <span className="sc-cal-key">
-          <span><i className="rec" />{t('Recorded')}</span>
-          <span><i className="hole" />{t('Not recorded')}</span>
-          <span><i className="slot" />{t('Programmed')}</span>
-        </span>
-        <Segmented
-          value={view}
-          options={[
-            { value: '6h', label: '6 h' },
-            { value: '12h', label: '12 h' },
-            { value: 'day', label: t('Day') },
-            { value: 'week', label: t('Week') },
-          ]}
-          onChange={pick}
-        />
-      </div>
-      <div className="sc-cal-grid" ref={grid}>
-        <div className="sc-cal-row sc-cal-axis">
-          <div className="sc-cal-name" />
-          <div className="sc-cal-lane">
+    <div className="sc-cal cr-cal">
+      <div className="cr-top">
+        <SelectedSource rec={p.selected} timezone={timezone} />
+        <div className="cr-top-r">
+          <div className="sc-cal-head">
+            <button className="icon-btn ghost" title={t('Before')} onClick={() => go(-1)}>
+              <ChevronLeft size={16} />
+            </button>
+            <button className="btn small" onClick={() => setAnchor(anchorFor(view, serverNow(), timezone))}>
+              {t('Now')}
+            </button>
+            <button className="icon-btn ghost" title={t('After')} onClick={() => go(1)}>
+              <ChevronRight size={16} />
+            </button>
+            <strong className="sc-cal-range">{label}</strong>
+            <div className="spacer" />
+            {/* What the marks in the rows are. */}
+            <span className="sc-cal-key">
+              <span><i className="rec" />{t('Recorded')}</span>
+              <span><i className="hole" />{t('Not recorded')}</span>
+              <span><i className="slot" />{t('Programmed')}</span>
+            </span>
+            <Segmented
+              value={view}
+              options={[
+                { value: '6h', label: '6 h' },
+                { value: '12h', label: '12 h' },
+                { value: 'day', label: t('Day') },
+                { value: 'week', label: t('Week') },
+              ]}
+              onChange={pick}
+            />
+            {admin && (
+              <button type="button" className="btn primary small" onClick={() => onNew({ recorder: p.selected?.id })}>
+                <Plus size={13} /> {t('New recording')}
+              </button>
+            )}
+          </div>
+          <div className="cr-kpis">
+            <div className="cr-kpi">
+              <label>{t('Recording now')}</label>
+              <b className="rec">{p.recordingCount}</b>
+            </div>
+            <div className="cr-kpi">
+              <label>{t('Programmed, to come')}</label>
+              <b>{coming}</b>
+            </div>
+            <div className="cr-kpi">
+              <label>{p.selected ? t('Kept · {name}', { name: p.selected.name }) : t('Kept')}</label>
+              <b>
+                {kept} h <small>/ {p.selected?.loopHours ?? 0} h</small>
+              </b>
+            </div>
+            <div className="cr-kpi">
+              <label>{t('Space used · {name}', { name: p.selected?.name ?? '' })}</label>
+              <b>{selSt ? fmtBytes(selSt.bytes) : '—'}</b>
+            </div>
+          </div>
+          <div className="sc-cal-lane cr-axis">
             {view === 'week'
               ? weekDays.map((d) => (
                   <span key={d} className={`sc-cal-day ${startOfDay(now, timezone) === d ? 'today' : ''}`} style={{ left: `${x(d)}%`, width: `${(DAY / span) * 100}%` }}>
@@ -673,6 +792,8 @@ function Calendar({ recorders, slots, timezone, admin, canRec, mayStop, onOpen, 
                   ))}
           </div>
         </div>
+      </div>
+      <div className="sc-cal-grid" ref={grid}>
         {recorders.map((r) => {
           // Overlapping slots go one under the other (each keeps its own place to click).
           const mine = occ.filter((o) => o.recorder === r.id).sort((a, b) => a.start - b.start);
@@ -697,7 +818,22 @@ function Calendar({ recorders, slots, timezone, admin, canRec, mayStop, onOpen, 
               </div>
             )}
             <div className="sc-cal-row">
-              <SourceHead rec={r} canRec={canRec} mayStop={mayStop} />
+              <SourceHead
+                rec={r}
+                canRec={canRec}
+                mayStop={mayStop}
+                selected={p.selected?.id === r.id}
+                onSelect={() => p.onSelect(r)}
+                onMenu={(e) =>
+                  openContextMenu(e, [
+                    { note: r.name },
+                    { label: t('Open in Extraction'), icon: <Scissors size={14} />, onClick: () => void navigate(`/extract/${r.id}`) },
+                    ...(admin ? [{ label: t('Programme a recording…'), icon: <CalendarClock size={14} />, onClick: () => onNew({ recorder: r.id }) }] : []),
+                    'sep',
+                    { label: t('Take out of the Control Room'), icon: <EyeOff size={14} />, onClick: () => p.onHide(r) },
+                  ])
+                }
+              />
               <div
                 className={`sc-cal-lane ${admin ? 'edit' : ''}`}
                 onPointerDown={(e) => {
@@ -852,4 +988,12 @@ function TzWarning({ timezone, admin }: { timezone: string; admin: boolean }) {
       )}
     </div>
   );
+}
+
+/** A size in bytes, readable. */
+function fmtBytes(n: number): string {
+  if (!n) return '0';
+  const u = ['B', 'KB', 'MB', 'GB', 'TB'];
+  const i = Math.min(u.length - 1, Math.floor(Math.log(n) / Math.log(1024)));
+  return `${(n / 1024 ** i).toLocaleString(locale(), { maximumFractionDigits: i > 2 ? 1 : 0 })} ${t(u[i])}`;
 }
