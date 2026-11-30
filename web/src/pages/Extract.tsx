@@ -112,13 +112,15 @@ function useSettled<T>(value: T, ms: number): T {
 
 export function Extract({ recorder }: { recorder?: string }) {
   const { recorders, status } = useApp(useShallow((s) => ({ recorders: s.recorders, status: s.status })));
-  // The recorder asked, else the last one opened, else the first with something to show (it
-  // records, or its loop holds something).
+  // The recorder asked, else the last one opened, else the first with something to show (its
+  // loop holds something).
   const [last, setLast] = useDisplayPref<string | null>('extract.recorder', null);
   // A test pattern is not recorded: nothing to cut in it.
   const cuttable = recorders.filter((r) => r.protocol !== 'pattern');
   const known = (x?: string | null) => !!x && cuttable.some((r) => r.id === x);
-  const open = (x?: string | null) => known(x) && (status[x!]?.state === 'recording' || status[x!]?.oldest != null);
+  // Lisible : quelque chose est enregistré (une source qui vient de démarrer ne l'est qu'au premier
+  // morceau écrit).
+  const open = (x?: string | null) => known(x) && status[x!]?.oldest != null;
   // A source stopped with nothing recorded has nothing to show (greyed in the list): another,
   // once the states are known.
   const ready = Object.keys(status).length > 0;

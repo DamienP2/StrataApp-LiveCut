@@ -425,18 +425,28 @@ function SourceHead({ rec, canRec, mayStop }: { rec: Recorder; canRec: boolean; 
   const recording = state === 'recording';
   const [n, setN] = useState(0);
   const [img, setImg] = useState(true);
+  // La capture : redemandée chaque seconde tant qu'il n'y en a pas (un enregistrement qui
+  // démarre : elle arrive dès la première image), puis toutes les 4 s.
+  const [got, setGot] = useState(false);
+  const live = recording || state === 'starting';
   useEffect(() => {
-    if (!recording) return;
-    const i = setInterval(() => {
-      setN((x) => x + 1);
-      setImg(true);
-    }, 4000);
+    if (!live) {
+      setGot(false);
+      return;
+    }
+    const i = setInterval(
+      () => {
+        setN((x) => x + 1);
+        setImg(true);
+      },
+      got ? 4000 : 1000,
+    );
     return () => clearInterval(i);
-  }, [recording]);
+  }, [live, got]);
   return (
     <div className="sc-cal-name sc-cal-src">
       <div className="sc-cal-pic">
-        {img && (recording || state === 'starting') ? <img src={`/api/recorders/${rec.id}/thumb.jpg?v=${n}`} alt="" onError={() => setImg(false)} /> : <div className="sc-pic lost" />}
+        {img && live ? <img src={`/api/recorders/${rec.id}/thumb.jpg?v=${n}`} alt="" onLoad={() => setGot(true)} onError={() => setImg(false)} /> : <div className="sc-pic lost" />}
         {!recording && !rec.enabled && state !== 'starting' && <span className="sc-pic-off">OFF</span>}
         {recording && <ContentFlags st={st} compact />}
         {state === 'nosignal' && (

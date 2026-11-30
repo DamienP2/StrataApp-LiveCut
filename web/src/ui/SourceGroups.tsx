@@ -30,7 +30,7 @@ function useTick(ms: number) {
 
 export function SourceGroups({ kind, current, base, onAir }: { kind: 'extract' | 'stream'; current?: string; base: string; onAir?: (r: Recorder) => number }) {
   const { recorders, status } = useApp(useShallow((s) => ({ recorders: s.recorders, status: s.status })));
-  const tick = useTick(30_000);
+  const tick = useTick(5_000);
   const live = (r: Recorder) => status[r.id]?.state === 'recording';
   // A test pattern: in the Streamer only, offered even before it is made (choosing it makes it).
   const pattern = (r: Recorder) => r.protocol === 'pattern';
@@ -40,7 +40,8 @@ export function SourceGroups({ kind, current, base, onAir }: { kind: 'extract' |
   const groups: Group[] = (
     kind === 'extract'
       ? [
-          { key: 'rec', label: t('Recording'), items: cut.filter(live) },
+          // Une source qui enregistre n'est montrée qu'une fois lisible (un premier morceau écrit).
+          { key: 'rec', label: t('Recording'), items: cut.filter((r) => live(r) && loop(r)) },
           { key: 'loop', label: t('Loop to cut in'), items: cut.filter((r) => !live(r) && loop(r)) },
         ]
       : [
@@ -68,7 +69,7 @@ export function SourceGroups({ kind, current, base, onAir }: { kind: 'extract' |
           )}
           {g.items.map((r) => (
             <div key={r.id} className={`lib-nav-item sc-grp-it ${r.id === current ? 'on' : ''}`} onClick={() => void navigate(`${base}/${r.id}`)}>
-              <span className="sc-grp-pic">{live(r) && <img src={`/api/recorders/${r.id}/thumb.jpg?v=${tick}`} alt="" onError={(e) => (e.currentTarget.style.display = 'none')} />}</span>
+              <span className="sc-grp-pic">{live(r) && <img key={tick} src={`/api/recorders/${r.id}/thumb.jpg?v=${tick}`} alt="" onError={(e) => (e.currentTarget.style.display = 'none')} />}</span>
               <span className={`sc-grp-dot ${dot(r, status[r.id])}`} />
               <RecLogo rec={r} size="sm" />
               <span className="sc-grp-name" title={r.name}>
