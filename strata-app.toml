@@ -4,9 +4,139 @@ version = "0.1.0"
 icon = "scissors"
 port = 8101
 access = "/strata/access"
+settings = "/strata/settings"
 
 [requires]
-core = ">=0.5.24, <1"
+core = ">=0.5.28, <1"
 
 [run]
 command = "bin/strata-livecut"
+
+[[storage]]
+id = "loops"
+name = "Enregistrements"
+description = "Les boucles des sources et ce que les enregistrements programmés ont gardé. Au-delà de la limite, les plus anciens enregistrements partent en premier."
+local = true
+
+[[storage]]
+id = "clips"
+name = "Clips"
+description = "Les clips fabriqués. Au-delà de la limite, plus aucun clip ne peut être créé tant que d'autres ne sont pas supprimés."
+local = true
+
+[sends]
+name = "Envois de clips"
+
+[[rights]]
+id = "control.access"
+group = "Control Room"
+name = "Accès"
+default = true
+
+[[rights]]
+id = "control.rec.start"
+group = "Control Room"
+name = "Lancer un enregistrement"
+
+[[rights]]
+id = "control.rec.stop"
+group = "Control Room"
+name = "Arrêter tout enregistrement"
+
+[[rights]]
+id = "control.rec.stop.own"
+group = "Control Room"
+name = "Arrêter seulement ses enregistrements"
+
+[[rights]]
+id = "control.slots.own"
+group = "Control Room"
+name = "Programmer ou changer ses enregistrements"
+
+[[rights]]
+id = "control.slots.all"
+group = "Control Room"
+name = "Changer ou supprimer les enregistrements des autres"
+
+[[rights]]
+id = "cut.access"
+group = "Extraction"
+name = "Accès"
+default = true
+
+[[rights]]
+id = "cut.view"
+group = "Extraction"
+name = "Regarder les enregistrements"
+default = true
+
+[[rights]]
+id = "cut.make"
+group = "Extraction"
+name = "Faire des clips"
+
+[[rights]]
+id = "cut.send"
+group = "Extraction"
+name = "Envoyer vers les serveurs de stockage"
+
+[[rights]]
+id = "clips.access"
+group = "Clips"
+name = "Accès"
+default = true
+
+[[rights]]
+id = "clips.own.view"
+group = "Clips"
+name = "Les siens : voir"
+default = true
+
+[[rights]]
+id = "clips.own.download"
+group = "Clips"
+name = "Les siens : télécharger"
+default = true
+
+[[rights]]
+id = "clips.own.share"
+group = "Clips"
+name = "Les siens : partager"
+
+[[rights]]
+id = "clips.own.upload"
+group = "Clips"
+name = "Les siens : envoyer"
+
+[[rights]]
+id = "clips.own.delete"
+group = "Clips"
+name = "Les siens : supprimer"
+
+[[rights]]
+id = "clips.all.view"
+group = "Clips"
+name = "Ceux des autres : voir"
+
+[[rights]]
+id = "clips.all.download"
+group = "Clips"
+name = "Ceux des autres : télécharger"
+
+[[rights]]
+id = "clips.all.share"
+group = "Clips"
+name = "Ceux des autres : partager"
+
+[[rights]]
+id = "clips.all.upload"
+group = "Clips"
+name = "Ceux des autres : envoyer"
+
+[[rights]]
+id = "clips.all.delete"
+group = "Clips"
+name = "Ceux des autres : supprimer"
+
+[scopes]
+sources = true

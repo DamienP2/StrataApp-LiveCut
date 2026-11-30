@@ -310,6 +310,135 @@ impl Core {
     }
 }
 
+// ---------- Ce que le Core règle pour LiveCut (Strata Core › LiveCut) ----------
+
+/// Un espace de stockage : le dossier que le Core a fait et sa limite (octets, 0 : aucune).
+#[derive(Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct Space {
+    pub dir: String,
+    pub limit: u64,
+}
+
+/// Un serveur de stockage du Core vers lequel LiveCut peut envoyer.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct SendServer {
+    pub id: String,
+    pub name: String,
+    pub kind: String,
+    pub address: String,
+}
+
+/// `GET /api/apps/<id>/runtime`.
+#[derive(Deserialize, Clone, Debug, Default)]
+#[serde(default)]
+pub struct Runtime {
+    pub storage: HashMap<String, Space>,
+    pub sends: Vec<SendServer>,
+}
+
+static RUNTIME: std::sync::RwLock<Option<Arc<Runtime>>> = std::sync::RwLock::new(None);
+static CHANGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Wakes the loop that reads what the Core sets (`/strata/changed`).
+pub fn changed() -> &'static tokio::sync::Notify {
+    static N: OnceLock<tokio::sync::Notify> = OnceLock::new();
+    N.get_or_init(tokio::sync::Notify::new)
+}
+
+/// The Core said its settings for LiveCut changed.
+pub fn mark_changed() {
+    CHANGED.store(true, std::sync::atomic::Ordering::SeqCst);
+    changed().notify_one();
+}
+
+/// Taken once: the Core said they changed since the last time.
+pub fn runtime_changed() -> bool {
+    CHANGED.swap(false, std::sync::atomic::Ordering::SeqCst)
+}
+
+/// Ce que le Core règle (relu par `refresh_runtime`) ; None : un Core qui ne le dit pas.
+pub fn runtime() -> Option<Arc<Runtime>> {
+    RUNTIME.read().unwrap().clone()
+}
+
+/// Relit ce que le Core règle (au démarrage, quand il dit que ça a changé, et chaque minute).
+pub fn refresh_runtime() -> Option<Arc<Runtime>> {
+    let path = format!("/api/apps/{}/runtime", app_id());
+    match core().get(&path).and_then(|v| serde_json::from_value::<Runtime>(v).map_err(|e| e.to_string())) {
+        Ok(r) => {
+            let r = Arc::new(r);
+            *RUNTIME.write().unwrap() = Some(r.clone());
+            Some(r)
+        }
+        Err(e) => {
+            tracing::debug!("the Core's settings for LiveCut: {e}");
+            runtime()
+        }
+    }
+}
+
+/// Le dossier qu'a donné le Core pour cet espace (`STRATA_STORAGE_<ID>`).
+pub fn storage_dir(space: &str) -> Option<std::path::PathBuf> {
+    let var = format!("STRATA_STORAGE_{}", space.to_ascii_uppercase().replace('-', "_"));
+    std::env::var(var)
+        .ok()
+        .filter(|d| !d.trim().is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(|| runtime().and_then(|r| r.storage.get(space).map(|s| std::path::PathBuf::from(&s.dir))).filter(|p| !p.as_os_str().is_empty()))
+}
+
+/// La limite de cet espace donnée par le Core (octets ; 0 : aucune) ; None : le Core ne règle pas.
+pub fn storage_limit(space: &str) -> Option<u64> {
+    runtime().and_then(|r| r.storage.get(space).map(|s| s.limit))
+}
+
+/// Les serveurs de stockage permis par le Core ; None : un Core qui ne règle pas les envois.
+pub fn send_servers() -> Option<Vec<SendServer>> {
+    runtime().filter(|r| !r.storage.is_empty() || !r.sends.is_empty()).map(|r| r.sends.clone())
+}
+
+/// Le garde-fou du Core (gardé 5 s) ; None : un Core qui n'en a pas.
+pub fn guard_limits() -> Option<crate::limits::Limits> {
+    static G: Mutex<Option<(Instant, Option<crate::limits::Limits>)>> = Mutex::new(None);
+    if let Some((t, v)) = G.lock().unwrap().as_ref() {
+        if t.elapsed() < Duration::from_secs(5) {
+            return v.clone();
+        }
+    }
+    let v = core().get("/api/guard").ok().map(|g| {
+        let l = &g["limits"];
+        crate::limits::Limits {
+            enabled: l["enabled"].as_bool().unwrap_or(true),
+            max_cpu: l["maxCpu"].as_u64().unwrap_or(85) as u32,
+            max_memory: l["maxMemory"].as_u64().unwrap_or(90) as u32,
+            upload_mbps: l["maxOutMbps"].as_f64().unwrap_or(0.0),
+        }
+    });
+    *G.lock().unwrap() = Some((Instant::now(), v.clone()));
+    v
+}
+
+/// Envoie un fichier vers un serveur de stockage par le Core ; attend la fin (ou `stop`).
+pub fn send_by_core(server: &str, file: &std::path::Path, dir: &str, name: &str, exists: &str, stop: &dyn Fn() -> bool) -> Result<String, String> {
+    let path = format!("/api/apps/{}/sends", app_id());
+    let job = core().post(&path, &json!({"server": server, "file": file, "dir": dir, "name": name, "exists": exists}))?;
+    let id = job["id"].as_str().ok_or("the Core did not take the send")?.to_string();
+    loop {
+        if stop() {
+            return Err("stopped".into());
+        }
+        std::thread::sleep(Duration::from_millis(500));
+        let st = core().get(&format!("{path}/{id}"))?;
+        match st["state"].as_str().unwrap_or("") {
+            "done" => return Ok(st["name"].as_str().unwrap_or(name).to_string()),
+            "error" => return Err(st["error"].as_str().unwrap_or("not sent").to_string()),
+            _ => {}
+        }
+    }
+}
+
 /// Encodage en pourcentage d'un paramètre d'adresse.
 pub fn encode(s: &str) -> String {
     s.bytes()

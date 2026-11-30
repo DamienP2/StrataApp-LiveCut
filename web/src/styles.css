@@ -1904,3 +1904,4 @@ th .gr-ico, .gr-opt .gr-ico { width: 22px; height: 22px; border-radius: 6px; }
 .sc-cal-group { display: flex; align-items: center; gap: 6px; padding: 10px 14px 4px; font-size: var(--fs-11); font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: var(--text-3); border-bottom: 1px solid var(--line); background: var(--panel); }
 .sc-cal-edit { width: 22px; height: 22px; flex: none; display: none; }
 .sc-cal-src:hover .sc-cal-edit, .sc-cal-edit:focus-visible { display: inline-grid; }
+.lc-rail .lc-out { position: absolute; right: 4px; top: 4px; color: var(--accent-2); }

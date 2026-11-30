@@ -1,0 +1,195 @@
+//! What LiveCut tells the Core about its own settings (Strata Core › LiveCut): the sections, their
+//! fields and their values (`GET /strata/settings`), the values changed (`PUT`); and the Core
+//! saying that what it sets for LiveCut changed (`POST /strata/changed`). LiveCut has no settings
+//! pages of its own: they are all in the Core (docs/APPLIS.md of the Core).
+use axum::{
+    extract::State,
+    http::StatusCode,
+    routing::{get, post},
+    Json, Router,
+};
+use serde::Deserialize;
+use serde_json::{json, Map, Value};
+
+use crate::{
+    api::{blocking, internal, require, ApiResult},
+    auth::CurrentUser,
+    state::Shared,
+};
+
+pub fn routes() -> Router<Shared> {
+    Router::new().route("/strata/settings", get(get_settings).put(put_settings)).route("/strata/changed", post(changed))
+}
+
+/// The Core changed what it sets for LiveCut: read again now.
+async fn changed() -> StatusCode {
+    crate::core::mark_changed();
+    StatusCode::NO_CONTENT
+}
+
+/// The words, in the admin's language.
+fn w(fr: bool, en: &'static str, fr_text: &'static str) -> &'static str {
+    if fr { fr_text } else { en }
+}
+
+fn keep_options(fr: bool) -> Value {
+    let days = |n: u32| -> String {
+        match (n, fr) {
+            (0, true) => "Toujours".into(),
+            (0, false) => "Always".into(),
+            (1, true) => "1 jour".into(),
+            (1, false) => "1 day".into(),
+            (n, true) => format!("{n} jours"),
+            (n, false) => format!("{n} days"),
+        }
+    };
+    Value::Array([0, 1, 7, 15, 30, 60, 90, 180, 365].iter().map(|&d| json!({ "value": d.to_string(), "label": days(d) })).collect())
+}
+
+/// The sections and their fields, with the values now.
+fn doc(s: &Shared, fr: bool) -> Value {
+    let cfg = s.config.load();
+    let mut sections = vec![json!({
+        "id": "lecture",
+        "name": w(fr, "Playback", "Lecture"),
+        "icon": "monitor-play",
+        "description": w(fr, "How the live is shown in LiveCut. The recordings do not depend on it.", "Comment le direct est montré dans LiveCut. Les enregistrements n’en dépendent pas."),
+        "cards": [{
+            "title": w(fr, "The live shown in the app", "Le direct montré dans l’appli"),
+            "icon": "monitor-play",
+            "fields": [
+                { "key": "liveDelay.enabled", "type": "switch", "label": w(fr, "A fixed delay behind the source", "Un retard fixe derrière la source"), "value": cfg.live_delay.enabled,
+                  "hint": w(fr, "Off: as near the source as the player can (about 7 s).", "Coupé : au plus près de la source (environ 7 s).") },
+                { "key": "liveDelay.seconds", "type": "number", "label": w(fr, "Delay", "Retard"), "unit": "s", "min": 3, "max": 60, "step": 1, "value": cfg.live_delay.seconds,
+                  "hint": w(fr, "More delay: fewer pauses when the network is uneven.", "Plus de retard : moins de pauses quand le réseau est irrégulier.") },
+            ],
+        }],
+    })];
+    // How long things are kept: shown with their space (Strata Core › LiveCut › Storage).
+    sections.push(json!({
+        "id": "storage",
+        "name": w(fr, "Storage", "Stockage"),
+        "cards": [{ "title": "", "fields": [
+            { "key": "programmedKeepDays", "type": "select", "space": "loops", "label": w(fr, "Keep the programmed recordings", "Garder les enregistrements programmés"),
+              "hint": w(fr, "What a programmed recording recorded stays this long after it, even once the loop has gone past it.", "Ce qu’un enregistrement programmé a enregistré reste tout ce temps, même une fois la boucle passée."),
+              "value": cfg.programmed_keep_days.to_string(), "options": keep_options(fr) },
+            { "key": "clipsKeepDays", "type": "select", "space": "clips", "label": w(fr, "Keep the clips", "Garder les clips"),
+              "hint": w(fr, "Older clips (since they were made) are deleted by themselves.", "Les clips plus anciens (depuis leur création) sont supprimés d’eux-mêmes."),
+              "value": cfg.clips_keep_days.to_string(), "options": keep_options(fr) },
+        ]}],
+    }));
+    // For each storage server the Core allows: where the clips go there, and which.
+    let targets: Vec<_> = s.sends.all_targets().into_iter().filter(|t| t.kind == "core").collect();
+    if !targets.is_empty() {
+        let exists = json!([
+            { "value": "rename", "label": w(fr, "Send it under another name", "L’envoyer sous un autre nom") },
+            { "value": "replace", "label": w(fr, "Replace it", "Le remplacer") },
+            { "value": "skip", "label": w(fr, "Do not send it", "Ne pas l’envoyer") },
+        ]);
+        let cards: Vec<Value> = targets
+            .iter()
+            .map(|t| {
+                json!({
+                    "title": t.name,
+                    "icon": "upload",
+                    "description": t.host,
+                    "fields": [
+                        { "key": format!("send.{}.folder", t.id), "type": "text", "label": w(fr, "Sub-folder", "Sous-dossier"), "value": t.folder,
+                          "placeholder": "{source}/{date}", "hint": w(fr, "Of {source}, {date}, {kind}, {user}.", "Avec {source}, {date}, {kind}, {user}.") },
+                        { "key": format!("send.{}.exists", t.id), "type": "select", "label": w(fr, "A file of that name already there", "Un fichier de ce nom déjà là"), "value": t.exists, "options": exists },
+                        { "key": format!("send.{}.auto", t.id), "type": "switch", "label": w(fr, "Every new clip sent there", "Chaque nouveau clip y est envoyé"), "value": t.auto },
+                    ],
+                })
+            })
+            .collect();
+        sections.push(json!({
+            "id": "envois",
+            "name": w(fr, "Clip sends", "Envois de clips"),
+            "icon": "upload",
+            "description": w(fr, "The storage servers are those of the Core (Storage); here, how LiveCut sends there.", "Les serveurs de stockage sont ceux du Core (Stockage) ; ici, comment LiveCut y envoie."),
+            "cards": cards,
+        }));
+    }
+    json!({ "sections": sections })
+}
+
+fn speaks_french(me: &crate::auth::User) -> bool {
+    me.lang.is_empty() || me.lang.starts_with("fr")
+}
+
+async fn get_settings(State(s): State<Shared>, CurrentUser(me): CurrentUser) -> ApiResult<Json<Value>> {
+    require(me.is_admin())?;
+    let fr = speaks_french(&me);
+    let s2 = s.clone();
+    Ok(Json(blocking(move || doc(&s2, fr)).await?))
+}
+
+#[derive(Deserialize)]
+struct Put {
+    #[serde(default)]
+    values: Map<String, Value>,
+}
+
+fn bad_field(text: String) -> (StatusCode, String) {
+    (StatusCode::BAD_REQUEST, json!({ "error": text }).to_string())
+}
+
+async fn put_settings(State(s): State<Shared>, CurrentUser(me): CurrentUser, Json(b): Json<Put>) -> ApiResult<Json<Value>> {
+    require(me.is_admin())?;
+    let fr = speaks_french(&me);
+    let mut cfg = (**s.config.load()).clone();
+    let mut config_changed = false;
+    let num = |v: &Value| v.as_f64().or_else(|| v.as_str().and_then(|x| x.parse().ok()));
+    for (k, v) in &b.values {
+        match k.as_str() {
+            "liveDelay.enabled" => {
+                cfg.live_delay.enabled = v.as_bool().unwrap_or(cfg.live_delay.enabled);
+                config_changed = true;
+            }
+            "liveDelay.seconds" => {
+                let n = num(v).ok_or_else(|| bad_field(w(fr, "The delay is a number of seconds", "Le retard est un nombre de secondes").into()))?;
+                if !(3.0..=60.0).contains(&n) {
+                    return Err(bad_field(w(fr, "The delay is 3 to 60 s", "Le retard va de 3 à 60 s").into()));
+                }
+                cfg.live_delay.seconds = n;
+                config_changed = true;
+            }
+            "programmedKeepDays" | "clipsKeepDays" => {
+                let n = num(v).unwrap_or(0.0).clamp(0.0, 3650.0) as u32;
+                if k == "programmedKeepDays" {
+                    cfg.programmed_keep_days = n;
+                } else {
+                    cfg.clips_keep_days = n;
+                }
+                config_changed = true;
+            }
+            _ => {
+                let Some(rest) = k.strip_prefix("send.") else { continue };
+                let Some((id, field)) = rest.rsplit_once('.') else { continue };
+                let v = v.clone();
+                let field = field.to_string();
+                s.sends
+                    .set_core_options(id, |t| match field.as_str() {
+                        "folder" => t.folder = v.as_str().unwrap_or("").to_string(),
+                        "exists" => t.exists = v.as_str().unwrap_or("rename").to_string(),
+                        "auto" => t.auto = v.as_bool().unwrap_or(false),
+                        _ => {}
+                    })
+                    .map_err(bad_field)?;
+            }
+        }
+    }
+    if config_changed {
+        cfg.normalize();
+        let data = s.data_dir.clone();
+        let c = cfg.clone();
+        blocking(move || c.save(&data)).await?.map_err(internal)?;
+        s.config.store(std::sync::Arc::new(cfg));
+        s.recorders.set_config(&s.config.load());
+        s.clips.set_config(&s.config.load());
+        s.changed("config");
+    }
+    tracing::info!("settings changed by {} (in the Core)", me.username);
+    let s2 = s.clone();
+    Ok(Json(blocking(move || doc(&s2, fr)).await?))
+}

@@ -1,10 +1,10 @@
 import { lazy, Suspense, useEffect } from 'react';
-import { Ban, CalendarClock, CircleHelp, Clapperboard, Moon, Scissors, Settings, Sun } from 'lucide-react';
+import { ArrowUpRight, Ban, CalendarClock, CircleHelp, Clapperboard, Moon, Scissors, Settings, Sun } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
 import { loadDisplayPrefs, useDisplayPrefs } from './displayPrefs';
 import { t, useLang } from './i18n';
 import { navigate, useRoute, type Route } from './router';
-import { api, can, cockpitUrl, useApp, useChanged, type AuthState } from './store';
+import { api, can, cockpitUrl, coreSettingsUrl, useApp, useChanged, type AuthState } from './store';
 import { Brand } from './ui/Brand';
 import { ContextMenuHost } from './ui/ContextMenu';
 import { DialogHost } from './ui/dialogs';
@@ -16,7 +16,6 @@ import { setLiveDelay } from './player';
 import { Toasts } from './ui/Toasts';
 import { FollowTip } from './ui/FollowTip';
 import { UserMenu } from './ui/UserMenu';
-import { SystemPage, visibleSystem } from './pages/SystemPage';
 
 const Extract = lazy(() => import('./pages/Extract').then((m) => ({ default: m.Extract })));
 const Schedule = lazy(() => import('./pages/Schedule').then((m) => ({ default: m.Schedule })));
@@ -101,7 +100,8 @@ function Tab({ on, icon, label, path, dot, count }: { on: boolean; icon: React.R
 function Shell({ route }: { route: Route }) {
   const user = useApp((s) => s.auth?.user);
   const connected = useApp((s) => s.connected);
-  const system = visibleSystem(user).length > 0;
+  // The settings of LiveCut are in the Core (Strata Core › LiveCut): the gear leads there, for the admins.
+  const system = can.admin(user);
   // The pages its groups open (Système › Accès › Autorisations).
   const pages = {
     schedule: can.has(user, 'control.access'),
@@ -123,7 +123,7 @@ function Shell({ route }: { route: Route }) {
     if (closed) void navigate(home, true);
     // The sources are in Système now; the home: the first page its role opens.
     else if (route.page === 'recorders') void navigate(pages.schedule ? '/schedule' : home, true);
-    else if (route.page === 'system' && location.pathname.startsWith('/system')) void navigate(location.pathname.replace(/^\/system/, '/settings'), true);
+    else if (route.page === 'system' && system) location.href = coreSettingsUrl();
     else if (route.page === 'home') void navigate(home, true);
   }, [route.page, system, home, nothing]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -137,9 +137,6 @@ function Shell({ route }: { route: Route }) {
       break;
     case 'schedule':
       page = <Schedule />;
-      break;
-    case 'system':
-      page = system ? <SystemPage section={route.section} /> : null;
       break;
     case 'help':
       page = <Help />;
@@ -180,7 +177,10 @@ function Shell({ route }: { route: Route }) {
             {system && (
               <>
                 <span className="lc-rail-sep" />
-                <Tab on={route.page === 'system'} icon={<Settings size={18} />} label={t('Settings')} path="/settings" />
+                <button type="button" className="lc-rail-out" aria-label={t('Settings (in Strata Core)')} data-tip={t('Settings (in Strata Core)')} onClick={() => (location.href = coreSettingsUrl())}>
+                  <Settings size={18} />
+                  <ArrowUpRight size={10} className="lc-out" />
+                </button>
               </>
             )}
           </aside>

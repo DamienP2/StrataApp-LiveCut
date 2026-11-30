@@ -14,7 +14,7 @@ import { RecLogo } from '../ui/RecLogo';
 import { clock, day, duration, fpsOf, size, timecode } from '../tc';
 import type { Clip } from '../types';
 import { ClipPlayer } from './ClipPlayer';
-import { groupName, loadGroups, useGroups, type Group } from './Groups';
+import { groupName, loadGroups, useGroups, type Group } from '../groups';
 import { showError } from '../ui/serverError';
 import { openContextMenu } from '../ui/ContextMenu';
 import { KIND_TAG, sendClips, sendStateText, useSends, useSendTargets, type SendJob } from '../sends';

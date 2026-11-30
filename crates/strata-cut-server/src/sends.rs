@@ -175,6 +175,8 @@ impl Target {
         let path = if path.is_empty() { String::new() } else { format!("/{path}") };
         match self.kind.as_str() {
             "dir" => self.path.clone(),
+            // A storage server of the Core: its address as the Core says it.
+            "core" => self.host.clone(),
             "smb" => format!("smb://{}{port}/{}{path}", self.host, self.share),
             "ftp" => format!("{}://{}{port}{path}", if self.tls == "none" { "ftp" } else { "ftps" }, self.host),
             "webdav" => format!("{}://{}{port}{path}", if self.tls == "none" { "http" } else { "https" }, self.host),
@@ -187,6 +189,7 @@ impl Target {
         let path = self.path.trim_matches(['/', '\\']);
         match self.kind.as_str() {
             "dir" => self.path.trim_end_matches(['/', '\\']).to_string(),
+            "core" => self.host.clone(),
             "smb" => [self.share.trim_matches(['/', '\\']), path].iter().filter(|p| !p.is_empty()).copied().collect::<Vec<_>>().join("/"),
             _ => format!("/{path}"),
         }
@@ -305,7 +308,47 @@ impl Sends {
     }
 
     fn target(&self, id: &str) -> Option<Target> {
-        self.targets.lock().unwrap().iter().find(|t| t.id == id).cloned()
+        self.all_targets().into_iter().find(|t| t.id == id)
+    }
+
+    /// The places: the storage servers the Core allows (Strata Core › LiveCut › Storage), each
+    /// with LiveCut's own options (sub-folder, a name already there, every new clip); with an
+    /// older Core, LiveCut's own file servers.
+    pub fn all_targets(&self) -> Vec<Target> {
+        let saved = self.targets.lock().unwrap().clone();
+        match crate::core::send_servers() {
+            Some(servers) => servers
+                .iter()
+                .map(|sv| {
+                    let mut t = saved.iter().find(|t| t.id == sv.id && t.kind == "core").cloned().unwrap_or_default();
+                    t.id = sv.id.clone();
+                    t.name = sv.name.clone();
+                    t.kind = "core".into();
+                    t.host = sv.address.clone();
+                    t.path.clear();
+                    t.user.clear();
+                    t.password.clear();
+                    t
+                })
+                .collect(),
+            None => saved,
+        }
+    }
+
+    /// LiveCut's options for a storage server of the Core (`/strata/settings`).
+    pub fn set_core_options(&self, id: &str, f: impl FnOnce(&mut Target)) -> Result<(), String> {
+        let mut t = self.target(id).filter(|t| t.kind == "core").ok_or("no such storage server")?;
+        f(&mut t);
+        t.normalize();
+        if t.folder.split(['/', '\\']).any(|p| p == "..") || t.folder.chars().any(char::is_control) {
+            return Err("no « .. » in the folders".into());
+        }
+        let mut all = self.targets.lock().unwrap();
+        all.retain(|x| x.id != id);
+        all.push(t);
+        let copy = all.clone();
+        drop(all);
+        self.save_targets(&copy)
     }
 
     fn save_targets(&self, all: &[Target]) -> Result<(), String> {
@@ -367,7 +410,7 @@ impl Sends {
     /// A new clip: to the places that take every new clip (of its source), and to those its
     /// maker chose when extracting (that they may use).
     pub fn clip_made(&self, clip: &Clip, chosen: &[String], maker: Option<&User>) {
-        let targets = self.targets.lock().unwrap().clone();
+        let targets = self.all_targets();
         for t in &targets {
             let auto = t.auto && (t.sources.is_empty() || t.sources.contains(&clip.recorder));
             let asked = chosen.contains(&t.id) && maker.is_some_and(|m| t.usable_by(m));
@@ -459,6 +502,24 @@ async fn run(s: &Arc<Sends>, job: &Send, stop: watch::Receiver<bool>) -> Result<
         });
         s2.changed(false);
     };
+    if target.kind == "core" {
+        // The Core copies it (its storage servers); no progress, only the end.
+        s.set(&job.id, |x| x.progress = None);
+        let (server, file, exists) = (target.id.clone(), clip.file.clone(), target.exists.clone());
+        let (d2, n2) = (dir.clone(), name.clone());
+        let stopped = stop.clone();
+        let sent = tokio::task::spawn_blocking(move || crate::core::send_by_core(&server, &file, &d2, &n2, &exists, &|| *stopped.borrow()))
+            .await
+            .map_err(|e| e.to_string())??;
+        if sent == "skipped" {
+            return Ok("already there: not sent".into());
+        }
+        if sent != name {
+            let full = if dir.is_empty() { sent.clone() } else { format!("{dir}/{sent}") };
+            s.set(&job.id, |x| x.remote = full);
+        }
+        return Ok(String::new());
+    }
     let t = Transfer { target: &target, temp: s.data_dir.join("sends"), stop };
     let name = match t.exists(&dir, &name).await? {
         false => name,
@@ -492,8 +553,8 @@ fn remote_path(t: &Target, clip: &Clip, tz: &str) -> String {
     };
     let sub = expand(&t.folder, &[("{source}", &clip.recorder_name), ("{date}", &date), ("{kind}", kind), ("{user}", &clip.created_by)]);
     let mut parts: Vec<String> = t.path.split(['/', '\\']).chain(sub.iter().map(String::as_str)).filter(|p| !p.is_empty() && *p != ".").map(String::from).collect();
-    if t.kind == "dir" {
-        // The server's folder itself is not part of what is made there.
+    if t.kind == "dir" || t.kind == "core" {
+        // The server's folder itself is not part of what is made there (the Core's: its own).
         parts = sub;
     }
     parts.push(name);
@@ -1058,7 +1119,7 @@ pub fn routes() -> Router<Shared> {
 /// For an admin: every place (passwords masked), with its last result; for the others: those
 /// they may send to, and those clips go to by themselves (their name, kind, where).
 async fn list_targets(State(s): State<Shared>, CurrentUser(me): CurrentUser) -> Json<Value> {
-    let all = s.sends.targets.lock().unwrap().clone();
+    let all = s.sends.all_targets();
     // Each place's last send ended: (when, ok, what it said).
     let mut last: HashMap<String, (i64, bool, String)> = HashMap::new();
     for x in s.sends.list.lock().unwrap().iter() {

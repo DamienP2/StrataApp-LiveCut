@@ -37,6 +37,7 @@ mod sends;
 mod slates;
 mod state;
 mod storage;
+mod strata;
 mod streams;
 mod system;
 mod ts;
@@ -269,6 +270,8 @@ pub async fn serve(args: RunArgs, stop_rx: watch::Receiver<bool>) -> anyhow::Res
     let auth = Arc::new(auth::Auth);
     groups::load(&data_dir);
     let started_at = Instant::now();
+    // What the Core sets for LiveCut (folders, limits, file servers): before the recorders.
+    let _ = tokio::task::spawn_blocking(core::refresh_runtime).await;
     // Outside the loop too: recording never stops when the settings change.
     let events = Events::new(256);
     let first = config::ServerConfig::load(&data_dir);
@@ -296,18 +299,35 @@ pub async fn serve(args: RunArgs, stop_rx: watch::Receiver<bool>) -> anyhow::Res
     streams.resume();
     alerts::start(data_dir.clone(), recorders.clone(), streams.clone());
     {
-        // The sources of the Core, taken as they come and go.
+        // The sources of the Core, taken as they come and go; what the Core sets for LiveCut,
+        // read again each minute and as soon as it says it changed (`/strata/changed`).
         let recs = recorders.clone();
+        let (clips2, dir2) = (clips.clone(), data_dir.clone());
         tokio::spawn(async move {
             let own = format!("{}-prog-", core::app_id());
+            let mut last = Instant::now();
             loop {
+                if last.elapsed() >= std::time::Duration::from_secs(60) || core::runtime_changed() {
+                    last = Instant::now();
+                    let before = core::runtime().map(|r| format!("{:?}", r));
+                    let after = tokio::task::spawn_blocking(core::refresh_runtime).await.ok().flatten().map(|r| format!("{:?}", r));
+                    if before != after {
+                        let cfg = config::ServerConfig::load(&dir2);
+                        recs.set_config(&cfg);
+                        clips2.set_config(&cfg);
+                        tracing::info!("the Core's settings for LiveCut changed");
+                    }
+                }
                 if let Ok(Ok(list)) = tokio::task::spawn_blocking(|| core::core().sources()).await {
                     recs.sync_core(&list, &own);
                 }
                 // The guides the Core reads in the network streams.
                 let r2 = recs.clone();
                 let _ = tokio::task::spawn_blocking(move || r2.core_epg()).await;
-                tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+                tokio::select! {
+                    _ = tokio::time::sleep(std::time::Duration::from_secs(10)) => {}
+                    _ = core::changed().notified() => {}
+                }
             }
         });
     }

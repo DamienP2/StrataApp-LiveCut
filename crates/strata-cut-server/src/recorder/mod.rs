@@ -772,7 +772,11 @@ pub fn same_disk(a: &Path, b: &Path) -> bool {
 
 impl Limits {
     pub fn from(cfg: &ServerConfig, data_dir: &Path) -> Self {
-        Limits { loops_max: (cfg.loops_max_gb * 1e9) as u64, clips_dir: cfg.clips_dir(data_dir), clips_max: (cfg.clips_max_gb * 1e9) as u64, programmed_keep_days: cfg.programmed_keep_days }
+        // The limits the Core gives (Strata Core › LiveCut › Storage), else the settings'.
+        let gb = |v: f64| (v * 1e9) as u64;
+        let loops_max = crate::core::storage_limit("loops").unwrap_or_else(|| gb(cfg.loops_max_gb));
+        let clips_max = crate::core::storage_limit("clips").unwrap_or_else(|| gb(cfg.clips_max_gb));
+        Limits { loops_max, clips_dir: cfg.clips_dir(data_dir), clips_max, programmed_keep_days: cfg.programmed_keep_days }
     }
     /// The free space always kept on the disk holding `path` (see `system_reserve`).
     pub fn min_free(&self, path: &Path, total: u64) -> u64 {
@@ -1371,6 +1375,13 @@ impl Manager {
             }
             self.list_changed();
         }
+        self.share_source_keys();
+    }
+
+    /// Which source of the Core each recorder reads, for the sources the Core gives each account.
+    pub fn share_source_keys(&self) {
+        let keys = self.recs().into_iter().map(|r| r.config()).filter(|c| c.protocol == Protocol::Core).map(|c| (c.id.clone(), c.url.clone())).collect();
+        crate::groups::set_source_keys(keys);
     }
 
     /// The programme guide the Core reads in a network stream (the programme now and the next

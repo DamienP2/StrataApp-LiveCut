@@ -160,13 +160,38 @@ fn any_of(user: &User, f: impl Fn(&Group) -> bool) -> bool {
         .any(|g| user.groups.contains(&g.id) && f(g))
 }
 
-/// May this account see this source (an admin: all)?
-pub fn sees_source(me: &User, id: &str) -> bool {
-    me.is_admin() || any_of(me, |g| g.sources.has(id))
+/// The key of the Core's source each recorder reads (`set_source_keys`).
+static KEYS: RwLock<Vec<(String, String)>> = RwLock::new(Vec::new());
+
+/// The recorders and the Core's sources they read: (recorder id, source key).
+pub fn set_source_keys(keys: Vec<(String, String)>) {
+    *KEYS.write().unwrap() = keys;
 }
 
-/// The sources an account's groups give it (None: all of them).
+fn key_of(recorder: &str) -> Option<String> {
+    KEYS.read().unwrap().iter().find(|(id, _)| id == recorder).map(|(_, k)| k.clone())
+}
+
+/// May this account see this source (an admin: all)? The Core says which (`X-Strata-Sources`);
+/// an older Core: LiveCut's groups.
+pub fn sees_source(me: &User, id: &str) -> bool {
+    if me.is_admin() {
+        return true;
+    }
+    match &me.sources {
+        Some(keys) => key_of(id).is_some_and(|k| keys.contains(&k)),
+        None if me.rights.is_some() => true,
+        None => any_of(me, |g| g.sources.has(id)),
+    }
+}
+
+/// The sources an account's groups give it (None: all of them): recorder ids.
 pub fn sources_of(user: &User) -> Option<Vec<String>> {
+    if user.rights.is_some() {
+        let keys = user.sources.as_ref()?;
+        let all = KEYS.read().unwrap();
+        return Some(all.iter().filter(|(_, k)| keys.contains(k)).map(|(id, _)| id.clone()).collect());
+    }
     let all = ALL.read().unwrap();
     let mine: Vec<&Group> = all.iter().filter(|g| user.groups.contains(&g.id)).collect();
     if mine.iter().any(|g| g.sources.all) {
@@ -183,6 +208,10 @@ pub fn sources_of(user: &User) -> Option<Vec<String>> {
 
 /// May this account send clips to this file server (the right to send apart)?
 pub fn may_send_to(me: &User, target: &str) -> bool {
+    // The Core says where LiveCut may send (Strata Core › LiveCut › Storage): to all of them.
+    if me.rights.is_some() {
+        return me.is_admin() || crate::core::send_servers().is_some_and(|l| l.iter().any(|t| t.id == target));
+    }
     me.is_admin() || any_of(me, |g| g.sends.has(target))
 }
 

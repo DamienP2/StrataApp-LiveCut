@@ -186,11 +186,19 @@ impl ServerConfig {
         Ok(())
     }
 
+    /// The loops' folder: the one the Core gives (`STRATA_STORAGE_LOOPS`), else the setting's.
     pub fn recordings_dir(&self, data_dir: &Path) -> PathBuf {
+        if let Some(d) = crate::core::storage_dir("loops") {
+            return d;
+        }
         if self.recordings_dir.is_empty() { data_dir.join("loops") } else { PathBuf::from(&self.recordings_dir) }
     }
 
+    /// The clips' folder: the one the Core gives (`STRATA_STORAGE_CLIPS`), else the setting's.
     pub fn clips_dir(&self, data_dir: &Path) -> PathBuf {
+        if let Some(d) = crate::core::storage_dir("clips") {
+            return d;
+        }
         if self.clips_dir.is_empty() { data_dir.join("clips") } else { PathBuf::from(&self.clips_dir) }
     }
 }

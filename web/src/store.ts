@@ -37,6 +37,16 @@ export interface AuthState {
   cockpit?: string | null;
 }
 
+/** LiveCut's settings in the Core (Strata Core › Settings › LiveCut). */
+export function coreSettingsUrl(): string {
+  const base = useApp.getState().auth?.cockpit || '/';
+  try {
+    return new URL('reglages/applis/livecut', new URL(base, location.href)).toString();
+  } catch {
+    return '/reglages/applis/livecut';
+  }
+}
+
 /** The Core's address with `?logout=1` (the Core closes its session) or as it is. */
 export function cockpitUrl(logout = false): string {
   const base = useApp.getState().auth?.cockpit || '/';
