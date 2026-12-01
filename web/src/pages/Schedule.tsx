@@ -560,9 +560,17 @@ function SourceHead({ rec, canRec, mayStop, selected, onSelect, onMenu }: { rec:
       </span>
       {(rec.enabled ? mayStop(rec) : canRec) && (
         <span className="sc-recseg" role="group" aria-label="REC" onClick={(e) => e.stopPropagation()}>
-          <button type="button" className={`rec ${rec.enabled ? 'on' : ''}`} aria-pressed={rec.enabled} disabled={busy} data-tip={rec.enabled ? undefined : t('Record all the time: choose the loop')} onClick={(e) => !rec.enabled && recWithLoop(e, rec, (st?.measured ?? 0) / 1e6)}>
+          <button
+            type="button"
+            className={`rec ${rec.enabled ? 'on' : ''}`}
+            aria-pressed={rec.enabled}
+            disabled={busy || (rec.enabled && !canRec)}
+            data-tip={rec.enabled ? (canRec ? t('Loop of {h} h: change it without stopping', { h: rec.loopHours }) : t('Loop of {h} h', { h: rec.loopHours })) : t('Record all the time: choose the loop')}
+            onClick={(e) => (!rec.enabled || canRec) && recWithLoop(e, rec, (st?.measured ?? 0) / 1e6)}
+          >
             <i className="dot" />
             REC
+            {rec.enabled && <small className="rec-loop">{rec.loopHours} h</small>}
           </button>
           <button type="button" className={`off ${rec.enabled ? '' : 'on'}`} aria-pressed={!rec.enabled} disabled={busy} data-tip={rec.enabled ? t('Stop recording all the time') : undefined} onClick={() => rec.enabled && void setMode('slots')}>
             <i className="sq" />

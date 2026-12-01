@@ -645,4 +645,13 @@ export const business: Record<string, string> = {
   'Ctrl / ⌘ + click: one more · Shift + click: a run · Ctrl / ⌘ + A: all': 'Ctrl / ⌘ + clic : un de plus · Maj + clic : une suite · Ctrl / ⌘ + A : tout',
   'Take out of the selection': 'Retirer de la sélection',
   'Add to the selection': 'Ajouter à la sélection',
+  Videos: 'Vidéos',
+  Sounds: 'Sons',
+  Images: 'Images',
+  'Shorten the loop of “{name}” to {h} h?': 'Raccourcir la boucle de « {name} » à {h} h ?',
+  'The recording goes on. What is older than {h} h is deleted.': 'L\u2019enregistrement continue. Ce qui a plus de {h} h est effacé.',
+  'Shorten': 'Raccourcir',
+  'Loop of the recording under way': 'Boucle de l\u2019enregistrement en cours',
+  'The recording goes on while the loop changes.': 'L\u2019enregistrement continue pendant le changement.',
+  'Loop of {h} h: change it without stopping': 'Boucle de {h} h : à changer sans arrêter',
 };

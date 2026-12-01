@@ -3,10 +3,10 @@
  * by recorder then by day, the newest first. Each says until when it is kept and with whom it
  * is shared; it is played, downloaded, shared, deleted, one or several at once.
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useDisplayPref } from '../displayPrefs';
 import { useShallow } from 'zustand/react/shallow';
-import { AudioLines, CalendarClock, Check, CheckCheck, Clapperboard, Download, Globe2, Hourglass, ListChecks, Lock, Play, Search, Share2, Trash2, Upload, UsersRound, X } from 'lucide-react';
+import { AudioLines, CalendarClock, Check, CheckCheck, Clapperboard, Download, Film, Globe2, Hourglass, Image as ImageIcon, ListChecks, Lock, Play, Search, Share2, Trash2, Upload, UsersRound, X } from 'lucide-react';
 import { api, can, useApp, useChanged } from '../store';
 import { lang, locale, t, tn } from '../i18n';
 import { confirmDialog } from '../ui/dialogs';
@@ -40,6 +40,13 @@ function within(ms: number, now: number): string {
 }
 
 type Tab = 'mine' | 'shared' | 'all';
+
+/** The kinds of clips, in the order the page shows them. */
+const KINDS: { id: 'video' | 'audio' | 'image'; label: string; icon: ReactNode }[] = [
+  { id: 'video', label: 'Videos', icon: <Film size={14} /> },
+  { id: 'audio', label: 'Sounds', icon: <AudioLines size={14} /> },
+  { id: 'image', label: 'Images', icon: <ImageIcon size={14} /> },
+];
 
 /** With whom a clip is shared, in words. */
 function shareText(c: Clip, groups: Group[]): string {
@@ -185,7 +192,9 @@ export function Clips() {
     ...(seesAll ? [{ id: 'all' as Tab, label: t('All clips'), n: count.all }] : []),
   ];
   // The newest first; the clip shown on the right: the one clicked, else the first.
-  const list = [...shown].sort((a, b) => b.start - a.start);
+  // Grouped by kind of clip (videos, sounds, images), the latest first in each.
+  const byKind = KINDS.map((k) => ({ ...k, clips: shown.filter((c) => (c.kind ?? 'video') === k.id).sort((a, b) => b.start - a.start) })).filter((g) => g.clips.length > 0);
+  const list = byKind.flatMap((g) => g.clips);
   listIds.current = list.map((c) => c.id);
   const cur = list.find((c) => c.id === curId) ?? list[0] ?? null;
   const choosing = selecting || picked.size > 0;
@@ -296,61 +305,70 @@ export function Clips() {
                 <p>{q || source ? t('No match') : tab === 'shared' ? t('No clip is shared with you') : t('No clip')}</p>
               </div>
             ) : (
-              <div className="cl-grid">
-                {list.map((c) => {
-                  const fps = fpsOf(c.fpsNum, c.fpsDen);
-                  const st = stateOf(c);
-                  return (
-                    <div
-                      key={c.id}
-                      role="button"
-                      tabIndex={0}
-                      aria-pressed={choosing ? picked.has(c.id) : undefined}
-                      className={`cl-card ${!choosing && cur?.id === c.id ? 'on' : ''} ${choosing ? 'choosing' : ''} ${picked.has(c.id) ? 'picked' : ''}`}
-                      onClick={(e) => clickClip(e, c)}
-                      onDoubleClick={() => !choosing && setOpen(c)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') setOpen(c);
-                        else if (e.key === ' ') {
-                          e.preventDefault();
-                          clickClip(e, c);
-                        }
-                      }}
-                      onContextMenu={(e) =>
-                        openContextMenu(e, [
-                          { note: c.name },
-                          { label: t('Play'), icon: <Play size={14} />, onClick: () => setOpen(c) },
-                          { label: picked.has(c.id) ? t('Take out of the selection') : t('Add to the selection'), icon: <ListChecks size={14} />, onClick: () => toggle([c.id], !picked.has(c.id)) },
-                          ...(mayShare(c) ? [{ label: t('Share'), icon: <Share2 size={14} />, onClick: () => setSharing([c]) }] : []),
-                          ...(mayDelete(c) ? ['sep' as const, { label: t('Delete'), icon: <Trash2 size={14} />, danger: true, onClick: () => void remove(c) }] : []),
-                        ])
-                      }
-                    >
-                      <div className={`cl-pic ${c.kind ?? 'video'}`}>
-                        {c.kind === 'audio' ? (
-                          <span className="cl-sound">
-                            <AudioLines size={26} />
-                          </span>
-                        ) : (
-                          <img src={`/api/clips/${c.id}/thumb.jpg`} alt="" loading="lazy" onError={(e) => (e.currentTarget.style.visibility = 'hidden')} />
-                        )}
-                        <span className={`cl-badge ${st.cls}`}>{st.text}</span>
-                        <span className="cl-dur mono">{c.kind === 'image' ? t('Image') : duration(c.frames, fps)}</span>
-                        {choosing && (
-                          <span className="cl-mark" aria-hidden="true">
-                            {picked.has(c.id) && <Check size={13} strokeWidth={3} />}
-                          </span>
-                        )}
-                      </div>
-                      <div className="cl-txt">
-                        <strong title={c.name}>{c.name}</strong>
-                        <span className="mono">
-                          {c.recorderName} · {clock(c.start, timezone).slice(0, 5)}
-                        </span>
-                      </div>
+              <div className="cl-kinds">
+                {byKind.map((g) => (
+                  <section key={g.id} className="cl-kind">
+                    <h3 className="cl-kind-head">
+                      {g.icon} {t(g.label)} <small>{g.clips.length}</small>
+                    </h3>
+                    <div className="cl-grid">
+                    {g.clips.map((c) => {
+                      const fps = fpsOf(c.fpsNum, c.fpsDen);
+                      const st = stateOf(c);
+                      return (
+                        <div
+                          key={c.id}
+                          role="button"
+                          tabIndex={0}
+                          aria-pressed={choosing ? picked.has(c.id) : undefined}
+                          className={`cl-card ${!choosing && cur?.id === c.id ? 'on' : ''} ${choosing ? 'choosing' : ''} ${picked.has(c.id) ? 'picked' : ''}`}
+                          onClick={(e) => clickClip(e, c)}
+                          onDoubleClick={() => !choosing && setOpen(c)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') setOpen(c);
+                            else if (e.key === ' ') {
+                              e.preventDefault();
+                              clickClip(e, c);
+                            }
+                          }}
+                          onContextMenu={(e) =>
+                            openContextMenu(e, [
+                              { note: c.name },
+                              { label: t('Play'), icon: <Play size={14} />, onClick: () => setOpen(c) },
+                              { label: picked.has(c.id) ? t('Take out of the selection') : t('Add to the selection'), icon: <ListChecks size={14} />, onClick: () => toggle([c.id], !picked.has(c.id)) },
+                              ...(mayShare(c) ? [{ label: t('Share'), icon: <Share2 size={14} />, onClick: () => setSharing([c]) }] : []),
+                              ...(mayDelete(c) ? ['sep' as const, { label: t('Delete'), icon: <Trash2 size={14} />, danger: true, onClick: () => void remove(c) }] : []),
+                            ])
+                          }
+                        >
+                          <div className={`cl-pic ${c.kind ?? 'video'}`}>
+                            {c.kind === 'audio' ? (
+                              <span className="cl-sound">
+                                <AudioLines size={26} />
+                              </span>
+                            ) : (
+                              <img src={`/api/clips/${c.id}/thumb.jpg`} alt="" loading="lazy" onError={(e) => (e.currentTarget.style.visibility = 'hidden')} />
+                            )}
+                            <span className={`cl-badge ${st.cls}`}>{st.text}</span>
+                            <span className="cl-dur mono">{c.kind === 'image' ? t('Image') : duration(c.frames, fps)}</span>
+                            {choosing && (
+                              <span className="cl-mark" aria-hidden="true">
+                                {picked.has(c.id) && <Check size={13} strokeWidth={3} />}
+                              </span>
+                            )}
+                          </div>
+                          <div className="cl-txt">
+                            <strong title={c.name}>{c.name}</strong>
+                            <span className="mono">
+                              {c.recorderName} · {clock(c.start, timezone).slice(0, 5)}
+                            </span>
+                          </div>
+                        </div>
+                      );
+                    })}
                     </div>
-                  );
-                })}
+                  </section>
+                ))}
               </div>
             )}
             {inTab.some((c) => c.expiresAt != null) && (

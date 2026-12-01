@@ -2008,3 +2008,13 @@ th .gr-ico, .gr-opt .gr-ico { width: 22px; height: 22px; border-radius: 6px; }
 .cl .cr-tabs > button img { max-height: 14px; }
 /* La source choisie (Extraction) : sans bleu, comme une ligne choisie de Probe. */
 .lib-nav-item.sc-grp-it.on { background: var(--panel-3); color: var(--text); box-shadow: inset 2px 0 0 var(--text-3); }
+
+/* My clips: one section per kind of clip (videos, sounds, images). */
+.cl-kinds { display: flex; flex-direction: column; gap: 22px; }
+.cl-kind-head { display: flex; align-items: center; gap: 7px; margin: 0 0 10px; font-size: 13px; font-weight: 600; color: var(--text-2); text-transform: uppercase; letter-spacing: .04em; }
+.cl-kind-head small { font-weight: 500; color: var(--text-3); }
+
+/* REC while it records: its loop, changed from the same menu without stopping. */
+.sc-recseg button.rec.on:not(:disabled) { cursor: pointer; }
+.sc-recseg button.rec.on:not(:disabled):hover { filter: brightness(1.15); }
+.sc-recseg .rec-loop { font: 600 10px var(--mono, monospace); letter-spacing: 0; opacity: 0.85; }

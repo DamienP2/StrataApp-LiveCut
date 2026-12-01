@@ -1,12 +1,14 @@
 /*
  * REC (Sources, Régie): the loop's length chosen as the recording starts — 3, 6, 12 or 24 hours
- * (the source's own if it is another), each with the room it takes on the disk.
+ * (the source's own if it is another), each with the room it takes on the disk. While it records,
+ * the same menu changes the loop without stopping the recording.
  */
 import { createElement } from 'react';
 import { Check } from 'lucide-react';
 import { api } from '../store';
 import { lang, locale, t } from '../i18n';
 import { openContextMenu, type MenuEntry } from './ContextMenu';
+import { confirmDialog } from './dialogs';
 import { explainGuard } from './guard';
 import { showError } from './serverError';
 import type { Recorder } from '../types';
@@ -26,8 +28,21 @@ export interface Space {
 
 export const gb = (b: number) => `${(b / 1e9).toLocaleString(locale(), { maximumFractionDigits: b < 1e10 ? 1 : 0 })} ${lang() === 'fr' ? 'Go' : 'GB'}`;
 
-/** Records a source all the time, with this loop. */
+/** Records a source all the time, with this loop (recording already: only its loop changes). */
 async function record(rec: Recorder, hours: number, done?: () => void) {
+  if (rec.enabled && hours === rec.loopHours) return;
+  // A shorter loop: what is older than it is deleted.
+  if (
+    rec.enabled &&
+    hours < rec.loopHours &&
+    !(await confirmDialog({
+      title: t('Shorten the loop of “{name}” to {h} h?', { name: rec.name, h: hours }),
+      message: t('The recording goes on. What is older than {h} h is deleted.', { h: hours }),
+      confirm: t('Shorten'),
+      danger: true,
+    }))
+  )
+    return;
   try {
     await api('POST', `/api/recorders/${rec.id}/recording`, { mode: 'continuous', loopHours: hours });
     done?.();
@@ -47,7 +62,7 @@ export function recWithLoop(e: React.MouseEvent, rec: Recorder, mbps: number, do
     const others = space ? space.recorders.filter((x) => x.enabled && x.id !== rec.id).reduce((a, x) => a + (x.need ?? 0), 0) : 0;
     const left = space?.capacity != null ? Math.max(0, space.capacity - others) : null;
     const items: MenuEntry[] = [
-      { note: t('Record with a loop of') },
+      { note: rec.enabled ? t('Loop of the recording under way') : t('Record with a loop of') },
       ...hours.map((h) => {
         const need = loopBytes(mbps || rec.bitrate, h);
         return {
@@ -60,6 +75,7 @@ export function recWithLoop(e: React.MouseEvent, rec: Recorder, mbps: number, do
       }),
     ];
     if (left !== null) items.push('sep', { note: t('{left} free for the loops', { left: gb(left) }) });
+    if (rec.enabled) items.push({ note: t('The recording goes on while the loop changes.') });
     openContextMenu(at, items);
   };
   api<Space>('GET', '/api/storage').then(open, () => open(null));
