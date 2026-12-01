@@ -331,14 +331,14 @@ pub fn encoder_args(
         "format=yuv420p"
     };
     let gop = ((v.rate.0 as f64 / v.rate.1.max(1) as f64).round() as u32).clamp(1, 120);
-    a.extend(s(&["-map", "0:v", "-vf", vf]));
+    a.extend(s(&["-filter_threads", "1", "-map", "0:v", "-vf", vf]));
     if nvenc {
         // The NVIDIA card (NVENC): the processors are left alone. Same rates as x264 (a
         // constant quality under the ceiling, or CBR).
-        a.extend(s(&["-c:v", "h264_nvenc", "-preset", "p4", "-profile:v", "high"]));
+        a.extend(s(&["-c:v", "h264_nvenc", "-threads", "2", "-preset", "p4", "-profile:v", "high"]));
         a.extend(nvenc_rate_args(kbps, c.cbr));
     } else {
-        a.extend(s(&["-c:v", "libx264", "-preset", "superfast"]));
+        a.extend(s(&["-c:v", "libx264", "-threads", &crate::util::encode_threads(), "-preset", "superfast"]));
         a.extend(super::rate_args(kbps, c.cbr));
     }
     a.extend(s(&["-g", &gop.to_string()]));
@@ -794,7 +794,7 @@ mod tests {
         assert!(a.contains("libx264") && !a.contains("nvenc"));
         // The NVIDIA card: the same picture, interlaced, at the same rates.
         let n = encoder_args(&c, &v, 4, Path::new("/v"), Path::new("/a"), Path::new("/o"), true).join(" ");
-        assert!(n.contains("-c:v h264_nvenc -preset p4") && !n.contains("libx264"), "{n}");
+        assert!(n.contains("-c:v h264_nvenc -threads 2 -preset p4") && !n.contains("libx264"), "{n}");
         assert!(n.contains("-rc vbr -cq 21 -b:v 0 -maxrate 20000k -bufsize 40000k"), "{n}");
         assert!(n.contains("+ildct+ilme -top 1"), "{n}");
     }
