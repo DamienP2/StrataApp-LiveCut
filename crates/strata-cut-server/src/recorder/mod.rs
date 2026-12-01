@@ -1353,6 +1353,7 @@ impl Manager {
                         }
                         false
                     });
+                    renamed |= logo::from_core(&self.data_dir, &r.id, src.logo.as_deref());
                 }
                 None => {
                     let Ok(mut c) = serde_json::from_value::<RecorderConfig>(json!({
@@ -1365,6 +1366,7 @@ impl Manager {
                     };
                     c.id = crate::api::new_id();
                     c.normalize();
+                    logo::from_core(&self.data_dir, &c.id, src.logo.as_deref());
                     tracing::info!("{}: a new source of the Core ({})", c.name, src.key);
                     self.add(c);
                     added = true;
@@ -1479,7 +1481,7 @@ impl Manager {
         let _ = std::fs::remove_file(epg::path(&self.data_dir, id));
         let _ = std::fs::remove_file(epg::found_path(&self.data_dir, id));
         core_in::remove_fifos(&self.data_dir, id);
-        logo::remove(&self.data_dir, id);
+        logo::forget(&self.data_dir, id);
         self.schedules.delete_recorder(id);
         let name = rec.config().name;
         let _ = tokio::task::spawn_blocking(move || {

@@ -56,6 +56,12 @@ export function ClipPlayer({ clip, onClose }: { clip: Clip; onClose: () => void 
     },
     [fps, last],
   );
+  // The playhead dragged: the picture follows (paused).
+  const drag = useRef(false);
+  const scrubTo = (e: React.PointerEvent<HTMLDivElement>) => {
+    const r = e.currentTarget.getBoundingClientRect();
+    seek(Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)) * last);
+  };
   const toggle = useCallback(() => {
     const v = video.current;
     if (!v) return;
@@ -115,7 +121,28 @@ export function ClipPlayer({ clip, onClose }: { clip: Clip; onClose: () => void 
           )}
           <Meters out={audio.out} />
         </div>
-        <input type="range" className="sc-scrub" min={0} max={last} step={1} value={frame} aria-label={t('Position')} onChange={(e) => seek(Number(e.target.value))} onKeyDown={(e) => e.stopPropagation()} />
+        {/* The playhead (as in the Extraction's preview): dragged, or a click, goes there. */}
+        <div
+          className="sc-scrub"
+          role="slider"
+          tabIndex={0}
+          aria-label={t('Playhead')}
+          aria-valuemin={0}
+          aria-valuemax={last}
+          aria-valuenow={frame}
+          onPointerDown={(e) => {
+            e.currentTarget.setPointerCapture(e.pointerId);
+            drag.current = true;
+            scrubTo(e);
+          }}
+          onPointerMove={(e) => drag.current && scrubTo(e)}
+          onPointerUp={() => {
+            drag.current = false;
+          }}
+        >
+          <span className="sc-scrub-done" style={{ width: `${(last ? frame / last : 0) * 100}%` }} />
+          <span className="sc-scrub-head" style={{ left: `${(last ? frame / last : 0) * 100}%` }} />
+        </div>
         <div className="sc-clip-bar">
           <div className="sc-tc-big">{timecode(clip.start + (frame * 1000) / fps, fps, timezone)}</div>
           <span className="muted sc-clip-count">{t('Frame {n} of {total}', { n: frame + 1, total: clip.frames })}</span>

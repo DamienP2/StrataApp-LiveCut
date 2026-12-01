@@ -334,7 +334,6 @@ export const business: Record<string, string> = {
   // Players
   Volume: 'Volume',
   Play: 'Lire',
-  Position: 'Position',
   'Frame {n} of {total}': 'Image {n} sur {total}',
   'First frame  (Home)': 'Première image  (Début)',
   'Last frame  (End)': 'Dernière image  (Fin)',

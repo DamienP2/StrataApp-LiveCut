@@ -6,7 +6,7 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useDisplayPref } from '../displayPrefs';
-import { byKind, kindOf, SOURCE_KINDS } from '../ui/sourceKinds';
+import { kindOf, SOURCE_KINDS } from '../ui/sourceKinds';
 import { useShallow } from 'zustand/react/shallow';
 import { CalendarClock, ChevronLeft, ChevronRight, EyeOff, Plus, Scissors, Trash2, TriangleAlert, Tv, WifiOff, X } from 'lucide-react';
 import { api, can, serverEvents, serverNow, useApp } from '../store';
@@ -72,7 +72,8 @@ export function Schedule() {
   // A test pattern is not recorded (made live in the Streamer): not in the Régie.
   // The flows the apps write (a test pattern, a programme) are not sources to record: not here,
   // unless one is already recording.
-  const all = byKind(recorders.filter((r) => r.protocol !== 'pattern' && (kindOf(r) !== 'mxl' || r.enabled)));
+  // In the alphabetical order of their labels (the ones given in the Core).
+  const all = recorders.filter((r) => r.protocol !== 'pattern' && (kindOf(r) !== 'mxl' || r.enabled)).sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }));
   // The sources taken out of the Control Room (this browser): back with the « + ».
   const [hidden, setHidden] = useDisplayPref<string[]>('schedule.hidden', []);
   const programmed = all.filter((r) => !hidden.includes(r.id));
@@ -151,21 +152,38 @@ export function Schedule() {
 }
 
 /** The chosen source, at the top left: its picture (live while it records), what it is, what is on air. */
+/** The picture of a source: its recording's capture while it records, else the Core's picture of
+ * the source now (recorded or not), asked again every `ms`. */
+function usePicture(rec: Recorder | null, live: boolean, ms: number): { src: string | null; onLoad: () => void; onError: () => void } {
+  const [n, setN] = useState(0);
+  const [ok, setOk] = useState(true);
+  const [got, setGot] = useState(false);
+  const core = rec?.protocol === 'core';
+  useEffect(() => {
+    setOk(true);
+    setGot(false);
+  }, [rec?.id, live]);
+  useEffect(() => {
+    if (!rec || (!live && !core)) return;
+    // Until the first picture of a recording that starts: every second.
+    const i = setInterval(
+      () => {
+        setN((x) => x + 1);
+        setOk(true);
+      },
+      got || !live ? ms : 1000,
+    );
+    return () => clearInterval(i);
+  }, [rec, live, core, got, ms]);
+  if (!rec || !ok || (!live && !core)) return { src: null, onLoad: () => setGot(true), onError: () => setOk(false) };
+  return { src: `/api/recorders/${rec.id}/${live ? 'thumb' : 'live'}.jpg?v=${n}`, onLoad: () => setGot(true), onError: () => setOk(false) };
+}
+
 function SelectedSource({ rec, timezone }: { rec: Recorder | null; timezone: string }) {
   const st = useApp((s) => (rec ? s.status[rec.id] : undefined));
-  const [n, setN] = useState(0);
-  const [img, setImg] = useState(true);
   const state = st?.state ?? 'off';
   const live = state === 'recording' || state === 'starting';
-  useEffect(() => {
-    setImg(true);
-    if (!live) return;
-    const i = setInterval(() => {
-      setN((x) => x + 1);
-      setImg(true);
-    }, 2000);
-    return () => clearInterval(i);
-  }, [live, rec?.id]);
+  const pic = usePicture(rec, live, 2000);
   const [now, setNow] = useState(serverNow());
   useEffect(() => {
     const i = setInterval(() => setNow(serverNow()), 1000);
@@ -180,7 +198,7 @@ function SelectedSource({ rec, timezone }: { rec: Recorder | null; timezone: str
   return (
     <div className="cr-sel">
       <div className="cr-sel-pic">
-        {img && live ? <img src={`/api/recorders/${rec.id}/thumb.jpg?v=${n}`} alt="" onError={() => setImg(false)} /> : <div className="sc-pic lost" />}
+        {pic.src ? <img src={pic.src} alt="" onLoad={pic.onLoad} onError={pic.onError} /> : <div className="sc-pic lost" />}
         {state === 'recording' && (
           <span className="cr-sel-rec">
             <span className="sc-rec" /> REC {elapsed}
@@ -521,30 +539,13 @@ function SourceHead({ rec, canRec, mayStop, selected, onSelect, onMenu }: { rec:
   };
   const state = st?.state ?? 'off';
   const recording = state === 'recording';
-  const [n, setN] = useState(0);
-  const [img, setImg] = useState(true);
-  // La capture : redemandée chaque seconde tant qu'il n'y en a pas (un enregistrement qui
-  // démarre : elle arrive dès la première image), puis toutes les 4 s.
-  const [got, setGot] = useState(false);
   const live = recording || state === 'starting';
-  useEffect(() => {
-    if (!live) {
-      setGot(false);
-      return;
-    }
-    const i = setInterval(
-      () => {
-        setN((x) => x + 1);
-        setImg(true);
-      },
-      got ? 4000 : 1000,
-    );
-    return () => clearInterval(i);
-  }, [live, got]);
+  // The capture: every 4 s while it records, the Core's picture every 8 s otherwise.
+  const pic = usePicture(rec, live, live ? 4000 : 8000);
   return (
     <div className={`sc-cal-name sc-cal-src ${selected ? 'sel' : ''}`} onClick={onSelect} onContextMenu={onMenu}>
       <div className="sc-cal-pic">
-        {img && live ? <img src={`/api/recorders/${rec.id}/thumb.jpg?v=${n}`} alt="" onLoad={() => setGot(true)} onError={() => setImg(false)} /> : <div className="sc-pic lost" />}
+        {pic.src ? <img src={pic.src} alt="" onLoad={pic.onLoad} onError={pic.onError} /> : <div className="sc-pic lost" />}
         {!recording && !rec.enabled && state !== 'starting' && <span className="sc-pic-off">OFF</span>}
         {recording && <ContentFlags st={st} compact />}
         {state === 'nosignal' && (
@@ -808,17 +809,8 @@ function Calendar(p: { recorders: Recorder[]; slots: Slot[]; timezone: string; a
           });
           const tracks = Math.max(1, ends.length);
           const guide = guides[r.id] ?? [];
-          // A kind's first source: its kind's name above it (the sources go by kind).
-          const k = kindOf(r);
-          const head = recorders.findIndex((x) => kindOf(x) === k) === recorders.indexOf(r);
-          const kindName = SOURCE_KINDS.find((x) => x.key === k);
           return (
             <Fragment key={r.id}>
-            {head && kindName && (
-              <div className="sc-cal-group">
-                {kindName.icon} {t(kindName.label)}
-              </div>
-            )}
             <div className="sc-cal-row">
               <SourceHead
                 rec={r}
