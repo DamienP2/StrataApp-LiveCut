@@ -8,7 +8,7 @@ import { useShallow } from 'zustand/react/shallow';
 import { t } from '../i18n';
 import { navigate } from '../router';
 import { useApp } from '../store';
-import type { Recorder, RecorderStatus } from '../types';
+import type { Recorder } from '../types';
 import { RecLogo } from './RecLogo';
 
 interface Group {
@@ -49,11 +49,6 @@ export function SourceGroups({ kind, current, base, onAir }: { kind: 'extract' |
           { key: 'pic', items: recorders.filter((r) => (live(r) || pattern(r)) && !air(r)) },
         ]
   ).filter((g) => g.items.length > 0);
-  const dot = (r: Recorder, st?: RecorderStatus) => {
-    const s = st?.state ?? 'off';
-    if (s === 'recording') return kind === 'extract' || air(r) ? 'rec' : 'ok';
-    return s === 'nosignal' || s === 'starting' ? 'warn' : s === 'error' ? 'bad' : s === 'waiting' ? 'plan' : '';
-  };
   return (
     <aside className="lib-nav sc-grp-nav">
       <div className="lib-nav-section">
@@ -70,7 +65,6 @@ export function SourceGroups({ kind, current, base, onAir }: { kind: 'extract' |
           {g.items.map((r) => (
             <div key={r.id} className={`lib-nav-item sc-grp-it ${r.id === current ? 'on' : ''}`} onClick={() => void navigate(`${base}/${r.id}`)}>
               <span className="sc-grp-pic">{live(r) && <img key={tick} src={`/api/recorders/${r.id}/thumb.jpg?v=${tick}`} alt="" onError={(e) => (e.currentTarget.style.display = 'none')} />}</span>
-              <span className={`sc-grp-dot ${dot(r, status[r.id])}`} />
               <RecLogo rec={r} size="sm" />
               <span className="sc-grp-name" title={r.name}>
                 {r.name}
