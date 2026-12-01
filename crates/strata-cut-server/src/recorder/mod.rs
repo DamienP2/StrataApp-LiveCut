@@ -845,6 +845,13 @@ pub struct Manager {
     programmed: Mutex<std::collections::HashMap<String, Vec<(f64, f64)>>>,
 }
 
+/// A source of the Core taken here: what the server receives, with a picture (SDI inputs, ST 2110,
+/// NDI, network streams, test patterns); not its outputs (SDI outputs, destinations), nor the flows
+/// the apps write.
+fn wanted(s: &crate::core::Source, own: &str) -> bool {
+    s.video.is_some() && s.way == "in" && !s.key.contains(own)
+}
+
 impl Manager {
     pub fn start(data_dir: &Path, cfg: &ServerConfig, events: Events) -> Arc<Self> {
         let m = Arc::new(Manager {
@@ -1348,7 +1355,7 @@ impl Manager {
         let mut renamed = false;
         // What the server receives (SDI, 2110, NDI, network streams): not the flows the apps
         // write (a test pattern, a programme made by an app), which are not sources to record.
-        for src in list.sources.iter().filter(|s| s.video.is_some() && !s.key.contains(own) && s.way != "app") {
+        for src in list.sources.iter().filter(|s| wanted(s, own)) {
             let label = src.label.trim();
             match self.recs().into_iter().find(|r| {
                 let c = r.config();
@@ -1384,7 +1391,7 @@ impl Manager {
             }
         }
         // The Core lists only its sources that are on: the others are hidden here.
-        let present: std::collections::HashSet<&str> = list.sources.iter().map(|s| s.key.as_str()).collect();
+        let present: std::collections::HashSet<&str> = list.sources.iter().filter(|s| wanted(s, own)).map(|s| s.key.as_str()).collect();
         let gone: std::collections::HashSet<String> = self
             .recs()
             .into_iter()
