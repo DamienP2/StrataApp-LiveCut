@@ -20,6 +20,7 @@ import { Field } from '../settings/ui';
 import { RecLogo } from '../ui/RecLogo';
 import { openContextMenu } from '../ui/ContextMenu';
 import { ContentFlags } from '../ui/ContentFlags';
+import { Receiving, receiving } from '../ui/Receiving';
 import type { Programme, Recorder, Slot } from '../types';
 import { explainGuard } from '../ui/guard';
 import { showError } from '../ui/serverError';
@@ -204,12 +205,18 @@ function SelectedSource({ rec, timezone }: { rec: Recorder | null; timezone: str
             <span className="sc-rec" /> REC {elapsed}
           </span>
         )}
-        {state === 'nosignal' && (
-          <span className="cr-sel-msg">
-            <WifiOff size={14} /> {t('No signal')}
-          </span>
+        {receiving(st) ? (
+          <Receiving />
+        ) : (
+          <>
+            {state === 'nosignal' && (
+              <span className="cr-sel-msg">
+                <WifiOff size={14} /> {t('No signal')}
+              </span>
+            )}
+            {!live && state !== 'nosignal' && <span className="cr-sel-msg">OFF</span>}
+          </>
         )}
-        {!live && state !== 'nosignal' && <span className="cr-sel-msg">OFF</span>}
         <span className="cr-sel-tc mono">{clock(now, timezone)}</span>
       </div>
       <div className="cr-sel-name">
@@ -548,10 +555,14 @@ function SourceHead({ rec, canRec, mayStop, selected, onSelect, onMenu }: { rec:
         {pic.src ? <img src={pic.src} alt="" onLoad={pic.onLoad} onError={pic.onError} /> : <div className="sc-pic lost" />}
         {!recording && !rec.enabled && state !== 'starting' && <span className="sc-pic-off">OFF</span>}
         {recording && <ContentFlags st={st} compact />}
-        {state === 'nosignal' && (
-          <span className="sc-cal-pic-msg">
-            <WifiOff size={13} />
-          </span>
+        {receiving(st) ? (
+          <Receiving compact />
+        ) : (
+          state === 'nosignal' && (
+            <span className="sc-cal-pic-msg">
+              <WifiOff size={13} />
+            </span>
+          )
         )}
       </div>
       <span className="sc-cal-info-name">

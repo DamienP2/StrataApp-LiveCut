@@ -6,6 +6,7 @@ import { AudioLines, Camera, Check, ChevronLeft, ChevronRight, ChevronsRight, Cr
 import { api, can, serverNow, useApp, useChanged } from '../store';
 import { SourceGroups } from '../ui/SourceGroups';
 import { t, locale } from '../i18n';
+import { Receiving, receiving } from '../ui/Receiving';
 import { navigate } from '../router';
 import { LoopPlayer, type RunInfo } from '../player';
 import { ClipPreview } from './ClipPreview';
@@ -679,6 +680,8 @@ function Editor({ rec }: { rec: Recorder }) {
                 )}
               </div>
             )}
+            {/* The source starts, or is read again: said over the picture while at the live (the past plays as usual). */}
+            {receiving(recSt) && (!pos || live) && <Receiving />}
             {page.over}
           </div>
         </div>
