@@ -293,7 +293,10 @@ function SlotModal({ slot, initial, recorders, preset, names, timezone, admin, o
 
   // A new recording: programmed (its hours), or continuous (from now on, until stopped).
   const [mode, setMode] = useState<'programme' | 'continuous'>('programme');
-  const continuous = !slot && mode === 'continuous';
+  const user = useApp((s) => s.auth?.user);
+  // Continuous: only who may start a recording.
+  const mayRun = can.has(user, 'control.rec.start');
+  const continuous = !slot && mayRun && mode === 'continuous';
   const free = recorders.filter((r) => !r.enabled);
   const save = async () => {
     setBusy(true);
@@ -324,7 +327,7 @@ function SlotModal({ slot, initial, recorders, preset, names, timezone, admin, o
             <X size={16} />
           </button>
         </header>
-        {!slot && (
+        {!slot && mayRun && (
           <Segmented
             className="sc-rec-mode"
             value={mode}

@@ -97,9 +97,11 @@ export function ClipPlayer({ clip, onClose }: { clip: Clip; onClose: () => void 
       <div className="modal sc-clip-modal" role="dialog" aria-labelledby="clip-title" onPointerDown={(e) => e.stopPropagation()}>
         <header>
           <h2 id="clip-title">{clip.name}</h2>
-          <a className="btn small" href={`/api/clips/${clip.id}/download`}>
-            <Download size={13} /> {t('Download')}
-          </a>
+          {clip.may?.download !== false && (
+            <a className="btn small" href={`/api/clips/${clip.id}/download`}>
+              <Download size={13} /> {t('Download')}
+            </a>
+          )}
           <button type="button" className="icon-btn ghost" title={t('Close')} onClick={onClose}>
             <X size={16} />
           </button>

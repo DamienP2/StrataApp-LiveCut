@@ -285,11 +285,8 @@ pub async fn serve(args: RunArgs, stop_rx: watch::Receiver<bool>) -> anyhow::Res
     let sends = sends::Sends::start(&data_dir, events.clone(), clips.clone());
     {
         // A clip made: sent to the places that take them all, and to those chosen for it.
-        let (to, users) = (sends.clone(), auth.clone());
-        let _ = clips.made.set(Box::new(move |clip, chosen, by| {
-            let maker = users.get(by);
-            to.clip_made(clip, chosen, maker.as_ref());
-        }));
+        let to = sends.clone();
+        let _ = clips.made.set(Box::new(move |clip, chosen, by| to.clip_made(clip, chosen, by)));
         let gone = sends.clone();
         let _ = clips.gone.set(Box::new(move |id| gone.clip_gone(id)));
     }

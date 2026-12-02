@@ -131,6 +131,9 @@ export function Extract({ recorder }: { recorder?: string }) {
     if (id && id !== recorder) void navigate(`/extract/${id}${location.search}`, true);
     if (id && id !== last) setLast(id);
   }, [id, recorder]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Watching the recordings is a right of its own: without it, nothing to cut.
+  const watch = useApp((s) => can.has(s.auth?.user, 'cut.view'));
+  if (!watch) return <section className="sc-edit"><div className="sc-center"><Empty icon={VideoOff} text={t('You may not watch the recordings')} /></div></section>;
   return (
     <section className="sc-edit">
       <Sources current={id} />
@@ -564,7 +567,7 @@ function Editor({ rec }: { rec: Recorder }) {
   // Where the clip goes once made (chosen in the formats' menu, kept for this account).
   const [places] = useSendTargets();
   const [sendToPref, setSendTo] = useDisplayPref<string[]>('extract.sendTo', []);
-  const sendTo = sendToPref.filter((id) => places?.some((p) => p.id === id));
+  const sendTo = sendToPref.filter((id) => places?.some((p) => p.id === id && (p.extract ?? p.usable)));
   const format = formats[kind] ?? DEFAULT_FORMAT[kind];
   const free = useClipsFree();
   const recSt = useApp((s) => s.status[rec.id]);

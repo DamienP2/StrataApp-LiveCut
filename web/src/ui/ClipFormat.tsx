@@ -108,7 +108,8 @@ export function ExtractChoices(props: {
   const { kind, basis, places, source, sendTo } = props;
   const list = FORMATS.filter((f) => f.kind === kind);
   const cur = list.find((f) => f.id === props.format) ?? list[0];
-  const shown = places.filter((p) => p.usable || autoFor(p, source));
+  // The places it may choose (Cut's right to send), and those clips go to by themselves.
+  const shown = places.filter((p) => (p.extract ?? p.usable) || autoFor(p, source));
   const { recorders, user, timezone } = useApp(useShallow((s) => ({ recorders: s.recorders, user: s.auth?.user, timezone: s.timezone })));
   const where = { source: recorders.find((r) => r.id === source)?.name ?? '', kind, user: user ? displayName(user) : '', timezone, now: serverNow() };
   return (

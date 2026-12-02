@@ -46,6 +46,8 @@ export interface UsableTarget {
   sources: string[];
   /** This account may send there when it wants. */
   usable: boolean;
+  /** May be chosen when extracting (Cut's right to send). */
+  extract?: boolean;
 }
 
 /** Do the clips of this source go there by themselves? */

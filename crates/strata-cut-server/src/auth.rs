@@ -213,15 +213,6 @@ impl Auth {
             .map(User::of_person)
             .collect()
     }
-
-    pub fn get(&self, id: &str) -> Option<User> {
-        crate::core::core()
-            .people()
-            .users
-            .iter()
-            .find(|u| u.id == id)
-            .map(User::of_person)
-    }
 }
 
 /// The signed-in user (as the Core says), else 401.

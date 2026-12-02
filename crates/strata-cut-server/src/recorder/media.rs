@@ -159,7 +159,8 @@ async fn logo_delete(State(s): State<Shared>, CurrentUser(me): CurrentUser, UrlP
 }
 
 async fn list(State(s): State<Shared>, CurrentUser(me): CurrentUser) -> Json<Value> {
-    Json(s.recorders.list_json(me.is_admin()))
+    // Only its sources.
+    Json(crate::ws::only_seen(&me, s.recorders.list_json(me.is_admin()), "id"))
 }
 
 #[derive(Deserialize)]
@@ -254,21 +255,35 @@ async fn set_recording(State(s): State<Shared>, CurrentUser(me): CurrentUser, Ur
     if rec.config().protocol == super::Protocol::Pattern {
         return Err(bad("a test pattern is not recorded: it is made live in the Streamer"));
     }
-    let mut c = rec.config();
+    let was = rec.config();
+    let mut c = was.clone();
     // REC: who may start one. Stop: who may stop any, or this one if it pressed REC.
-    if b.mode == "continuous" {
-        require(me.can("control.rec.start"))?;
-        if !c.enabled {
-            c.rec_by = me.id.clone();
+    let may_stop = me.can("control.rec.stop") || (me.can("control.rec.stop.own") && was.rec_by == me.id);
+    // The programmed recordings of this source: turning them off (OFF) or on again acts on each of
+    // them, so it asks for the right on each (its own, or the others').
+    let may_slots = s.recorders.schedules.all().iter().filter(|x| x.recorder == id).all(|x| may_change_slot(&me, &x.by));
+    match b.mode.as_str() {
+        "continuous" => {
+            require(me.can("control.rec.start"))?;
+            if !was.enabled {
+                c.rec_by = me.id.clone();
+            }
         }
-    } else {
-        require(me.can("control.rec.stop") || (me.can("control.rec.stop.own") && c.enabled && c.rec_by == me.id) || (!c.enabled && me.can("control.rec.start")))?;
+        // Back to its programme: stops the continuous recording, or turns its slots on again.
+        "slots" => require(if was.enabled { may_stop } else if was.slots_off { may_slots } else { true })?,
+        // Nothing at all: stops the continuous recording and turns its slots off.
+        "off" => require((!was.enabled || may_stop) && (was.slots_off || may_slots))?,
+        _ => return Err(bad("the recording is continuous, by slots or off")),
+    }
+    // A shorter loop deletes the oldest recordings: on a recording someone else started, only who
+    // may stop the others' may change it.
+    if b.loop_hours.is_some_and(|h| h != was.loop_hours) {
+        require(if was.enabled && was.rec_by != me.id { me.can("control.rec.stop") } else { me.can("control.rec.start") || may_stop })?;
     }
     (c.enabled, c.slots_off) = match b.mode.as_str() {
         "continuous" => (true, false),
         "slots" => (false, false),
-        "off" => (false, true),
-        _ => return Err(bad("the recording is continuous, by slots or off")),
+        _ => (false, true),
     };
     if let Some(h) = b.loop_hours {
         if !(1..=168).contains(&h) {
@@ -285,7 +300,8 @@ async fn set_recording(State(s): State<Shared>, CurrentUser(me): CurrentUser, Ur
 async fn schedules(State(s): State<Shared>, CurrentUser(me): CurrentUser) -> ApiResult<Json<Value>> {
     require(me.can("control.access"))?;
     let m = &s.recorders;
-    Ok(Json(json!({ "slots": m.schedules.json(&m.tz(), super::now_ms()), "timezone": m.tz().iana_name().unwrap_or("UTC") })))
+    let slots = crate::ws::only_seen(&me, m.schedules.json(&m.tz(), super::now_ms()), "recorder");
+    Ok(Json(json!({ "slots": slots, "timezone": m.tz().iana_name().unwrap_or("UTC") })))
 }
 
 /// Every occurrence of the slots between two server times (the calendar).
@@ -301,6 +317,7 @@ async fn occurrences(State(s): State<Shared>, CurrentUser(me): CurrentUser, Quer
         .schedules
         .all()
         .iter()
+        .filter(|sl| crate::groups::sees_source(&me, &sl.recorder))
         .flat_map(|sl| sl.times(&tz, from, to).into_iter().map(move |(a, b)| json!({"slot": sl.id, "recorder": sl.recorder, "name": sl.name, "start": a, "end": b, "enabled": sl.enabled})))
         .collect();
     Ok(Json(json!({ "occurrences": list })))
@@ -323,7 +340,7 @@ async fn put_slot(State(s): State<Shared>, CurrentUser(me): CurrentUser, Json(mu
     // A new one is this account's; one already there keeps its author (and asks for the right).
     match s.recorders.schedules.all().into_iter().find(|x| !slot.id.is_empty() && x.id == slot.id) {
         Some(old) => {
-            require(may_change_slot(&me, &old.by))?;
+            require(may_change_slot(&me, &old.by) && crate::groups::sees_source(&me, &old.recorder))?;
             slot.by = old.by;
         }
         None => slot.by = me.id.clone(),
@@ -334,7 +351,8 @@ async fn put_slot(State(s): State<Shared>, CurrentUser(me): CurrentUser, Json(mu
 async fn put_slot_id(State(s): State<Shared>, CurrentUser(me): CurrentUser, UrlPath(id): UrlPath<String>, Json(mut slot): Json<super::schedule::Slot>) -> ApiResult<Json<Value>> {
     let old = s.recorders.schedules.all().into_iter().find(|x| x.id == id).ok_or_else(|| not_found("slot"))?;
     require(may_change_slot(&me, &old.by))?;
-    require(crate::groups::sees_source(&me, &slot.recorder))?;
+    // Moved: from a source and to a source both of which this account sees.
+    require(crate::groups::sees_source(&me, &old.recorder) && crate::groups::sees_source(&me, &slot.recorder))?;
     slot.id = id;
     slot.by = old.by;
     save_slot(&s, slot)
@@ -369,7 +387,7 @@ fn save_slot(s: &Shared, slot: super::schedule::Slot) -> ApiResult<Json<Value>> 
 
 async fn delete_slot(State(s): State<Shared>, CurrentUser(me): CurrentUser, UrlPath(id): UrlPath<String>) -> ApiResult<Json<Value>> {
     let old = s.recorders.schedules.all().into_iter().find(|x| x.id == id).ok_or_else(|| not_found("slot"))?;
-    require(may_change_slot(&me, &old.by))?;
+    require(may_change_slot(&me, &old.by) && crate::groups::sees_source(&me, &old.recorder))?;
     s.recorders.schedules.delete(&id).map_err(bad)?;
     schedules_changed(&s);
     Ok(Json(json!({ "ok": true })))

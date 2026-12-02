@@ -125,7 +125,7 @@ function Shell({ route }: { route: Route }) {
     else if (route.page === 'recorders') void navigate(pages.schedule ? '/schedule' : home, true);
     else if (route.page === 'system' && system) location.href = coreSettingsUrl();
     else if (route.page === 'home') void navigate(home, true);
-  }, [route.page, system, home, nothing]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [route.page, system, home, nothing, pages.schedule, pages.extract, pages.clips]); // eslint-disable-line react-hooks/exhaustive-deps
 
   let page: React.ReactNode;
   switch (route.page) {

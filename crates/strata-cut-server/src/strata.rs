@@ -22,8 +22,11 @@ pub fn routes() -> Router<Shared> {
 }
 
 /// The Core changed what it sets for LiveCut: read again now.
-async fn changed() -> StatusCode {
+async fn changed(State(s): State<Shared>) -> StatusCode {
     crate::core::mark_changed();
+    // Ce que chacun peut voir ou faire a pu changer (droits, groupes, accès) : les pages ouvertes
+    // se reconnectent, et reçoivent les droits du moment de chacun sans être rechargées.
+    crate::ws::reconnect_all(&s);
     StatusCode::NO_CONTENT
 }
 

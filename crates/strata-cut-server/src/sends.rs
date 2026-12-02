@@ -212,6 +212,11 @@ impl Target {
         me.is_admin() || (me.can("cut.send") || me.can("clips.own.upload") || me.can("clips.all.upload")) && crate::groups::may_send_to(me, &self.id)
     }
 
+    /// May this account send there what it extracts (Cut's own right to send)?
+    pub fn extract_to(&self, me: &User) -> bool {
+        me.is_admin() || me.can("cut.send") && crate::groups::may_send_to(me, &self.id)
+    }
+
     /// The same server and account (a saved password may go there).
     fn same_place(&self, o: &Target) -> bool {
         (self.kind.as_str(), self.host.to_lowercase(), self.port(), self.user.as_str()) == (o.kind.as_str(), o.host.to_lowercase(), o.port(), o.user.as_str())
@@ -307,7 +312,7 @@ impl Sends {
         *self.timezone.lock().unwrap() = cfg.timezone.clone();
     }
 
-    fn target(&self, id: &str) -> Option<Target> {
+    pub fn target(&self, id: &str) -> Option<Target> {
         self.all_targets().into_iter().find(|t| t.id == id)
     }
 
@@ -409,13 +414,14 @@ impl Sends {
 
     /// A new clip: to the places that take every new clip (of its source), and to those its
     /// maker chose when extracting (that they may use).
-    pub fn clip_made(&self, clip: &Clip, chosen: &[String], maker: Option<&User>) {
+    pub fn clip_made(&self, clip: &Clip, chosen: &[String], maker: &str) {
         let targets = self.all_targets();
         for t in &targets {
             let auto = t.auto && (t.sources.is_empty() || t.sources.contains(&clip.recorder));
-            let asked = chosen.contains(&t.id) && maker.is_some_and(|m| t.usable_by(m));
+            // Chosen at extraction, by who might (checked then, with the Core's rights).
+            let asked = chosen.contains(&t.id);
             if auto || asked {
-                self.queue(clip, t, if asked { maker.map(|m| m.id.as_str()).unwrap_or("") } else { "" });
+                self.queue(clip, t, if asked { maker } else { "" });
             }
         }
     }
@@ -1135,6 +1141,7 @@ async fn list_targets(State(s): State<Shared>, CurrentUser(me): CurrentUser) -> 
                 .map(|t| {
                     let mut v = t.public();
                     v["usable"] = json!(true);
+                    v["extract"] = json!(true);
                     if let Some((at, ok, said)) = last.get(&t.id) {
                         v["last"] = json!({ "at": at, "ok": ok, "message": said });
                     }
@@ -1147,7 +1154,7 @@ async fn list_targets(State(s): State<Shared>, CurrentUser(me): CurrentUser) -> 
     Json(Value::Array(
         all.iter()
             .filter(|t| t.auto || t.usable_by(&me))
-            .map(|t| json!({ "id": t.id, "name": t.name, "kind": t.kind, "folder": t.folder, "base": t.base(), "auto": t.auto, "sources": t.sources, "usable": t.usable_by(&me) }))
+            .map(|t| json!({ "id": t.id, "name": t.name, "kind": t.kind, "folder": t.folder, "base": t.base(), "auto": t.auto, "sources": t.sources, "usable": t.usable_by(&me), "extract": t.extract_to(&me) }))
             .collect(),
     ))
 }
@@ -1329,6 +1336,15 @@ async fn retry(State(s): State<Shared>, CurrentUser(me): CurrentUser, UrlPath(id
     }
     let clip = s.clips.get(&x.clip).ok_or_else(|| not_found("clip"))?;
     let target = s.sends.target(&x.target).ok_or_else(|| not_found("place"))?;
+    // Sent again: as a new send, the rights of now (a send by itself: the place still takes it).
+    let auto = x.by.is_empty() && target.auto && (target.sources.is_empty() || target.sources.contains(&clip.recorder));
+    if !me.is_admin() && !auto {
+        let groups = crate::groups::of(&me);
+        let may = (x.by == me.id && clip.mine(&me) && target.extract_to(&me)) || clip.may(&me, &groups, "upload");
+        if !(me.can("clips.access") || me.can("cut.access")) || !target.usable_by(&me) || !may {
+            return Err((StatusCode::FORBIDDEN, "you do not have the rights for this".into()));
+        }
+    }
     Ok(Json(json!(s.sends.queue(&clip, &target, &x.by))))
 }
 

@@ -116,7 +116,7 @@ pub struct Share {
 
 impl Clip {
     /// Made by this account (an older clip, with no owner: given one at start, see `adopt`).
-    fn mine(&self, me: &crate::auth::User) -> bool {
+    pub(crate) fn mine(&self, me: &crate::auth::User) -> bool {
         !self.owner.is_empty() && self.owner == me.id
     }
 
@@ -133,7 +133,8 @@ impl Clip {
             return true;
         }
         let own = self.mine(me) || (matches!(act, "view" | "download") && self.shared_with(groups));
-        (own && me.can(&format!("clips.own.{act}"))) || me.can(&format!("clips.all.{act}"))
+        // The others': only those of a source it sees.
+        (own && me.can(&format!("clips.own.{act}"))) || (me.can(&format!("clips.all.{act}")) && (own || crate::groups::sees_source(me, &self.recorder)))
     }
 
     /// An account sees its clips and those shared with it, and the others' when it may.
@@ -936,12 +937,13 @@ async fn share(State(s): State<Shared>, CurrentUser(me): CurrentUser, UrlPath(id
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn create(State(s): State<Shared>, CurrentUser(me): CurrentUser, Json(req): Json<ClipRequest>) -> ApiResult<(StatusCode, Json<Value>)> {
+async fn create(State(s): State<Shared>, CurrentUser(me): CurrentUser, Json(mut req): Json<ClipRequest>) -> ApiResult<(StatusCode, Json<Value>)> {
     require(me.can_extract() && crate::groups::sees_source(&me, &req.recorder))?;
-    // Sent to the file servers chosen: only who may send.
-    if !req.send_to.is_empty() && !me.can("cut.send") {
+    // Sent to the file servers chosen: only who may send, there.
+    if req.send_to.iter().any(|id| !s.sends.target(id).is_some_and(|t| t.extract_to(&me))) {
         return Err((StatusCode::FORBIDDEN, "you do not have the rights for this".into()));
     }
+    req.send_to.dedup();
     let job = s.clips.queue(req, me.name(), &me.id).map_err(bad)?;
     Ok((StatusCode::ACCEPTED, Json(serde_json::to_value(job).unwrap_or_default())))
 }
