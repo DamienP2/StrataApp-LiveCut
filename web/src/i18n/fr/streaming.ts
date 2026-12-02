@@ -295,6 +295,7 @@ export const streaming: Record<string, string> = {
   'Original size': 'Taille d\'origine',
   'SDI / HDMI inputs': 'Entrées SDI / HDMI',
   'Network streams': 'Flux réseau',
+  'Flows of the apps': 'Flux des applis',
   'Online videos': 'Vidéos en ligne',
   'Test patterns': 'Mires',
   'Record with a loop of': 'Enregistrer avec une boucle de',

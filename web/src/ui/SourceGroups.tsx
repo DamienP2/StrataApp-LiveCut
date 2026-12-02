@@ -3,6 +3,7 @@
  * name), only the ones that can be chosen. Extraction: recording / a loop to cut in (stopped).
  * Streamer: on air, then the others received (no title), the test patterns with them.
  */
+import { SourceRow } from '@strata/ui';
 import { useEffect, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { t } from '../i18n';
@@ -63,13 +64,16 @@ export function SourceGroups({ kind, current, base, onAir }: { kind: 'extract' |
             </div>
           )}
           {g.items.map((r) => (
-            <div key={r.id} className={`lib-nav-item sc-grp-it ${r.id === current ? 'on' : ''}`} onClick={() => void navigate(`${base}/${r.id}`)}>
-              <span className="sc-grp-pic">{live(r) && <img key={tick} src={`/api/recorders/${r.id}/thumb.jpg?v=${tick}`} alt="" onError={(e) => (e.currentTarget.style.display = 'none')} />}</span>
-              <RecLogo rec={r} size="sm" />
-              <span className="sc-grp-name" title={r.name}>
-                {r.name}
-              </span>
-            </div>
+            <SourceRow
+              key={r.id}
+              className="sc-grp-it"
+              selected={r.id === current}
+              title={r.name}
+              onClick={() => void navigate(`${base}/${r.id}`)}
+              pic={live(r) ? <img key={tick} src={`/api/recorders/${r.id}/thumb.jpg?v=${tick}`} alt="" onError={(e) => (e.currentTarget.style.display = 'none')} /> : null}
+              logo={<RecLogo rec={r} size="sm" />}
+              name={r.name}
+            />
           ))}
         </div>
       ))}

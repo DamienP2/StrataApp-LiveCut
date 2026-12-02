@@ -3,6 +3,7 @@
  * only during its slots (one day, or days of the week) and keeps its recordings some days,
  * instead of a rolling loop. A slot can be taken from the source's programme guide.
  */
+import { Kpi } from '@strata/ui';
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useDisplayPref } from '../displayPrefs';
@@ -747,7 +748,7 @@ function Calendar(p: { recorders: Recorder[]; slots: Slot[]; timezone: string; a
             <button className="icon-btn ghost" title={t('Before')} onClick={() => go(-1)}>
               <ChevronLeft size={16} />
             </button>
-            <button className="btn small" onClick={() => setAnchor(anchorFor(view, serverNow(), timezone))}>
+            <button className="btn ghost" onClick={() => setAnchor(anchorFor(view, serverNow(), timezone))}>
               {t('Now')}
             </button>
             <button className="icon-btn ghost" title={t('After')} onClick={() => go(1)}>
@@ -772,30 +773,16 @@ function Calendar(p: { recorders: Recorder[]; slots: Slot[]; timezone: string; a
               onChange={pick}
             />
             {admin && (
-              <button type="button" className="btn primary small" onClick={() => onNew({ recorder: p.selected?.id })}>
+              <button type="button" className="btn primary" onClick={() => onNew({ recorder: p.selected?.id })}>
                 <Plus size={13} /> {t('New recording')}
               </button>
             )}
           </div>
           <div className="cr-kpis">
-            <div className="cr-kpi">
-              <label>{t('Recording now')}</label>
-              <b className="rec">{p.recordingCount}</b>
-            </div>
-            <div className="cr-kpi">
-              <label>{t('Programmed, to come')}</label>
-              <b>{coming}</b>
-            </div>
-            <div className="cr-kpi">
-              <label>{p.selected ? t('Kept · {name}', { name: p.selected.name }) : t('Kept')}</label>
-              <b>
-                {kept} h <small>/ {p.selected?.loopHours ?? 0} h</small>
-              </b>
-            </div>
-            <div className="cr-kpi">
-              <label>{t('Space used · {name}', { name: p.selected?.name ?? '' })}</label>
-              <b>{selSt ? fmtBytes(selSt.bytes) : '—'}</b>
-            </div>
+            <Kpi label={t('Recording now')} value={p.recordingCount} tone={p.recordingCount ? 'live' : undefined} />
+            <Kpi label={t('Programmed, to come')} value={coming} />
+            <Kpi label={p.selected ? t('Kept · {name}', { name: p.selected.name }) : t('Kept')} value={`${kept} h`} unit={`/ ${p.selected?.loopHours ?? 0} h`} />
+            <Kpi label={t('Space used · {name}', { name: p.selected?.name ?? '' })} value={selSt ? fmtBytes(selSt.bytes) : '—'} />
           </div>
           <div className="sc-cal-lane cr-axis">
             {view === 'week'

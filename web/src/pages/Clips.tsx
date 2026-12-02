@@ -243,39 +243,39 @@ export function Clips() {
               <strong>{picked.size ? tn(picked.size, '{n} clip selected', '{n} clips selected') : t('Click the clips to choose them')}</strong>
               {picked.size > 0 && <span className="muted">{size(pickedClips.reduce((a, c) => a + c.size, 0), locale(), fr)}</span>}
               {picked.size < list.length ? (
-                <button type="button" className="btn small ghost" onClick={pickAll}>
+                <button type="button" className="btn ghost" onClick={pickAll}>
                   <CheckCheck size={13} /> {t('Select all ({n})', { n: list.length })}
                 </button>
               ) : (
-                <button type="button" className="btn small ghost" onClick={() => setPicked(new Set())}>
+                <button type="button" className="btn ghost" onClick={() => setPicked(new Set())}>
                   {t('Select none')}
                 </button>
               )}
               <span className="spacer" />
               {pickedClips.some(mayDownload) && (
-                <button type="button" className="btn small" onClick={downloadMany}>
+                <button type="button" className="btn ghost" onClick={downloadMany}>
                   <Download size={13} /> {t('Download')}
                 </button>
               )}
               {(targets ?? []).length > 0 && pickedClips.some(mayUpload) && (
-                <button type="button" className="btn small" onClick={(e) => sendMenu(e, pickedClips.filter(mayUpload).map((c) => c.id))}>
+                <button type="button" className="btn ghost" onClick={(e) => sendMenu(e, pickedClips.filter(mayUpload).map((c) => c.id))}>
                   <Upload size={13} /> {t('Send to')} ▾
                 </button>
               )}
               {pickedClips.some(mayShare) && (
-                <button type="button" className="btn small" onClick={() => setSharing(pickedClips.filter(mayShare))}>
+                <button type="button" className="btn ghost" onClick={() => setSharing(pickedClips.filter(mayShare))}>
                   <Share2 size={13} /> {t('Share')}
                 </button>
               )}
               {pickedClips.some(mayDelete) && (
-                <button type="button" className="btn small danger" onClick={() => void removeMany()}>
+                <button type="button" className="btn ghost danger" onClick={() => void removeMany()}>
                   <Trash2 size={13} /> {t('Delete')}
                 </button>
               )}
             </div>
           ) : (
             <div className="cl-bar">
-              <div className="cl-seg" role="tablist">
+              <div className="segmented cl-seg" role="tablist">
                 {tabs.map((x) => (
                   <button key={x.id} type="button" role="tab" aria-selected={tab === x.id} className={tab === x.id ? 'on' : ''} onClick={() => setTab(x.id)}>
                     {x.id === 'mine' ? <Clapperboard size={13} /> : x.id === 'shared' ? <UsersRound size={13} /> : <Globe2 size={13} />}
@@ -292,7 +292,7 @@ export function Clips() {
                 {tn(list.length, '{n} clip', '{n} clips')} · {size(list.reduce((n, c) => n + c.size, 0), locale(), fr)}
               </span>
               {list.length > 0 && (
-                <button type="button" className="btn small" data-tip={t('Ctrl / ⌘ + click: one more · Shift + click: a run · Ctrl / ⌘ + A: all')} onClick={() => setSelecting(true)}>
+                <button type="button" className="btn ghost" data-tip={t('Ctrl / ⌘ + click: one more · Shift + click: a run · Ctrl / ⌘ + A: all')} onClick={() => setSelecting(true)}>
                   <ListChecks size={13} /> {t('Select')}
                 </button>
               )}

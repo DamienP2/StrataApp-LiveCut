@@ -261,7 +261,7 @@ a.btn { text-decoration: none; }
 .toast.error { border-left-color: var(--live); }
 .modal-back { position: fixed; inset: 0; z-index: 100; background: rgba(5, 6, 10, 0.65); backdrop-filter: blur(3px); display: grid; place-items: center; padding: 16px; }
 .modal { width: min(460px, 100%); max-height: calc(100vh - 32px); overflow: auto; background: var(--panel); border: 1px solid var(--line-2); border-radius: 14px; padding: 20px; display: flex; flex-direction: column; gap: 14px; box-shadow: 0 30px 80px rgba(0, 0, 0, 0.5); }
-.modal.wide { width: min(720px, 100%); }
+.modal.wide { width: min(1040px, 100%); }
 .modal header, .modal footer { display: flex; align-items: center; gap: 8px; }
 .modal header h2 { font-size: 16px; margin: 0; flex: 1; }
 .modal footer { justify-content: flex-end; padding-top: 4px; }
@@ -502,7 +502,7 @@ a.btn { color: inherit; }
 .update-history { display: flex; flex-direction: column; gap: 2px; }
 
 /* VU-meters over the picture, volume */
-.sc-meters { position: absolute; z-index: 1; right: 8px; top: 36px; height: calc(100% - 72px); width: 48px; border-radius: 6px; background: rgba(5, 6, 10, 0.72); backdrop-filter: blur(4px); pointer-events: none; }
+.sc-meters { position: absolute; z-index: 1; right: 8px; top: 36px; height: calc(100% - 72px); pointer-events: none; }
 .sc-volume { display: flex; align-items: center; gap: 2px; flex: none; }
 .sc-volume input[type='range'] { width: 72px; min-height: 0; padding: 0; border: none; background: none; }
 
@@ -670,7 +670,7 @@ a.btn { color: inherit; }
 .sc-cal-past { position: absolute; left: 0; top: 0; bottom: 0; background: repeating-linear-gradient(135deg, color-mix(in srgb, var(--text-3) 9%, transparent) 0 4px, transparent 4px 9px); pointer-events: none; }
 
 /* Extraction: the live — a badge when on it, a clear way back when behind */
-.sc-live-on { display: inline-flex; align-items: center; gap: 7px; height: var(--h-control-dense); padding: 0 12px; border-radius: 6px; background: var(--live); color: #fff; font: 700 12px Inter, system-ui, sans-serif; letter-spacing: 0.08em; }
+.sc-live-on { display: inline-flex; align-items: center; gap: 6px; min-height: var(--h-control); padding: 6px 12px; border-radius: 6px; border: 1px solid var(--live); background: var(--live-btn); color: #fff; font-size: 13px; font-weight: 600; white-space: nowrap; }
 .sc-live-on .sc-rec { background: #fff; }
 .sc-live-go { gap: 6px; border-color: color-mix(in srgb, var(--live) 50%, var(--line)); }
 .sc-live-go:hover:not(:disabled) { background: color-mix(in srgb, var(--live) 14%, transparent); }
@@ -826,8 +826,8 @@ a.btn { color: inherit; }
 }
 /* The live badge sits on the picture: it comes and goes without moving the transport. */
 .sc-live-pin { position: absolute; z-index: 2; top: 10px; left: 10px; display: flex; }
-.sc-live-pin .sc-live-on { height: 30px; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.4); }
-.sc-live-pin .sc-live-go { height: 30px; background: rgba(5, 6, 10, 0.78); backdrop-filter: blur(4px); color: #fff; }
+.sc-live-pin .sc-live-on { box-shadow: 0 2px 8px rgba(0, 0, 0, 0.4); }
+.sc-live-pin .sc-live-go { background: rgba(5, 6, 10, 0.78); backdrop-filter: blur(4px); color: #fff; }
 .sc-live-pin .sc-live-go:hover:not(:disabled) { background: color-mix(in srgb, var(--live) 40%, rgba(5, 6, 10, 0.85)); }
 .sc-xbtn.busy, .sc-xbtn.busy:hover:not(:disabled) { background: var(--panel-3); color: var(--text); border-color: var(--accent); }
 .sc-xbtn.busy:hover:not(:disabled) { background: var(--accent-soft); }
@@ -1177,12 +1177,10 @@ a.btn { color: inherit; }
 /* Extraction, Streamer: the sources that can be chosen, by group (the group says the state). */
 .sc-grp { display: flex; flex-direction: column; gap: 1px; margin-bottom: 6px; }
 .sc-grp-title { display: flex; align-items: center; gap: 6px; padding: 10px 10px 5px; font-size: 10.5px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; color: var(--text-3); }
-.sc-grp-pic { width: 36px; aspect-ratio: 16 / 9; border-radius: 4px; flex: none; overflow: hidden; background: repeating-linear-gradient(135deg, #10121a 0 5px, #0c0e15 5px 10px); }
-.sc-grp-pic img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .sc-grp-n { color: var(--text-2); font-weight: 500; letter-spacing: 0; }
-.sc-grp-it { display: flex; align-items: center; gap: 7px; height: 32px; padding: 0 8px; }
+.sc-grp-it { border-radius: 6px; }
+.sc-grp-it .st-src-pic { background: repeating-linear-gradient(135deg, #10121a 0 5px, #0c0e15 5px 10px); }
 .sc-grp-empty { padding: 8px 10px; font-size: 12px; color: var(--text-3); }
-.sc-grp-name { flex: 1; min-width: 0; font-size: 13px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .segmented.sc-rec-mode { margin: 0 0 14px; }
 .sc-plan-main > * { flex: none; }
 .sc-ndi-pick { display: flex; align-items: center; gap: 8px; }
@@ -1891,8 +1889,6 @@ th .gr-ico, .gr-opt .gr-ico { width: 22px; height: 22px; border-radius: 6px; }
 .lc-rail .tab-count { position: absolute; top: 1px; right: 0; min-width: 16px; height: 16px; font-size: 10px; padding: 0 4px; }
 .lc-rail .nav-dot { position: absolute; top: 6px; right: 6px; }
 /* L'heure du serveur dans la barre du haut (comme Strata Probe). */
-.lc-clock { display: inline-flex; align-items: center; gap: 7px; font-size: 12px; color: var(--text-2); padding: 4px 10px; border: 1px solid var(--line); border-radius: 14px; background: var(--panel); white-space: nowrap; }
-.lc-clock b { font-family: var(--mono); font-weight: 500; color: var(--text); font-size: 12px; font-variant-numeric: tabular-nums; min-width: 11ch; }
 /* Régie : le type des sources au-dessus de leurs lignes. */
 .sc-cal-edit { width: 22px; height: 22px; flex: none; display: none; }
 .sc-cal-src:hover .sc-cal-edit, .sc-cal-edit:focus-visible { display: inline-grid; }
@@ -1920,11 +1916,6 @@ th .gr-ico, .gr-opt .gr-ico { width: 22px; height: 22px; border-radius: 6px; }
 .cr-top-r { display: flex; flex-direction: column; min-width: 0; background: var(--panel-2); }
 .cr-top-r .sc-cal-head { border-bottom: 1px solid var(--line); background: var(--bg); }
 .cr-kpis { flex: 1; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; padding: 12px 16px; align-content: center; }
-.cr-kpi { border: 1px solid var(--line); border-radius: 8px; padding: 9px 12px; background: var(--panel); min-width: 0; }
-.cr-kpi label { display: block; font-size: 10.5px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.cr-kpi b { display: block; font-size: 20px; font-weight: 600; margin-top: 3px; }
-.cr-kpi b.rec { color: #ff8b8f; }
-.cr-kpi small { font-size: 12px; color: var(--text-3); font-weight: 500; }
 .cr-axis { flex: none; height: 28px; border-top: 1px solid var(--line); background: var(--panel); }
 .cr .sc-cal-grid { flex: 1; min-height: 0; overflow-y: auto; }
 .cr .sc-cal-row { grid-template-columns: 330px minmax(0, 1fr); }
@@ -1950,10 +1941,7 @@ th .gr-ico, .gr-opt .gr-ico { width: 22px; height: 22px; border-radius: 6px; }
 .cl-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .cl-bar { flex: none; display: flex; align-items: center; gap: 10px; padding: 10px 16px; border-bottom: 1px solid var(--line); background: var(--panel-2); flex-wrap: wrap; }
 .cl-bar .spacer { flex: 1; }
-.cl-seg { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
-.cl-seg button { display: inline-flex; align-items: center; gap: 6px; border: 0; padding: 7px 12px; background: none; color: var(--text-2); font-size: 12.5px; cursor: pointer; }
-.cl-seg button:hover { color: var(--text); background: var(--panel-3); }
-.cl-seg button.on { background: var(--panel-3); color: var(--text); }
+.segmented.cl-seg button { display: inline-flex; align-items: center; gap: 5px; }
 .cl-seg small { font-size: 10.5px; color: var(--text-3); font-weight: 600; }
 .cl-search { width: 300px; }
 .cl-count { font-size: 12px; }
@@ -2001,7 +1989,6 @@ th .gr-ico, .gr-opt .gr-ico { width: 22px; height: 22px; border-radius: 6px; }
 .cl-none { padding: 20px; }
 .cl .cr-tabs > button img { max-height: 14px; }
 /* La source choisie (Extraction) : sans bleu, comme une ligne choisie de Probe. */
-.lib-nav-item.sc-grp-it.on { background: var(--panel-3); color: var(--text); box-shadow: inset 2px 0 0 var(--text-3); }
 
 /* My clips: one section per kind of clip (videos, sounds, images). */
 .cl-kinds { display: flex; flex-direction: column; gap: 22px; }
