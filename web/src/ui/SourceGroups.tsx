@@ -1,7 +1,8 @@
 /*
- * The sources on the left of Extraction and Streamer: one line each (picture, state dot, logo,
- * name), only the ones that can be chosen. Extraction: recording / a loop to cut in (stopped).
- * Streamer: on air, then the others received (no title), the test patterns with them.
+ * The sources on the left of Extraction (Cut), as in Strata Restream's Streamer: one line each
+ * (picture, logo, name), by name, the one chosen marked. Only the ones that can be cut in: a loop
+ * already written (a source that records is shown once its first piece is readable). A source
+ * that no longer records, whose loop is still there to cut in, says OFF on its picture.
  */
 import { SourceRow } from '@strata/ui';
 import { useEffect, useState } from 'react';
@@ -11,15 +12,9 @@ import { navigate } from '../router';
 import { useApp } from '../store';
 import type { Recorder } from '../types';
 import { RecLogo } from './RecLogo';
+import { Receiving, receiving } from './Receiving';
 
-interface Group {
-  key: string;
-  /** None: the list goes on under the group before. */
-  label?: string;
-  items: Recorder[];
-}
-
-/** A picture every 30 s for the sources received (the server keeps their last one). */
+/** A picture every few seconds for the sources received (the server keeps their last one). */
 function useTick(ms: number) {
   const [n, setN] = useState(0);
   useEffect(() => {
@@ -29,54 +24,35 @@ function useTick(ms: number) {
   return n;
 }
 
-export function SourceGroups({ kind, current, base, onAir }: { kind: 'extract' | 'stream'; current?: string; base: string; onAir?: (r: Recorder) => number }) {
+export function SourceGroups({ current, base }: { kind?: 'extract'; current?: string; base: string }) {
   const { recorders, status } = useApp(useShallow((s) => ({ recorders: s.recorders, status: s.status })));
   const tick = useTick(5_000);
   const live = (r: Recorder) => status[r.id]?.state === 'recording';
-  // A test pattern: in the Streamer only, offered even before it is made (choosing it makes it).
-  const pattern = (r: Recorder) => r.protocol === 'pattern';
-  const cut = recorders.filter((r) => !pattern(r));
   const loop = (r: Recorder) => status[r.id]?.oldest != null;
-  const air = (r: Recorder) => (onAir?.(r) ?? 0) > 0;
-  const groups: Group[] = (
-    kind === 'extract'
-      ? [
-          // Une source qui enregistre n'est montrée qu'une fois lisible (un premier morceau écrit).
-          { key: 'rec', label: t('Recording'), items: cut.filter((r) => live(r) && loop(r)) },
-          { key: 'loop', label: t('Loop to cut in'), items: cut.filter((r) => !live(r) && loop(r)) },
-        ]
-      : [
-          { key: 'air', label: t('On air'), items: recorders.filter((r) => live(r) && air(r)) },
-          { key: 'pic', items: recorders.filter((r) => (live(r) || pattern(r)) && !air(r)) },
-        ]
-  ).filter((g) => g.items.length > 0);
+  const list = recorders.filter((r) => r.protocol !== 'pattern' && loop(r)).sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }));
   return (
-    <aside className="lib-nav sc-grp-nav">
-      <div className="lib-nav-section">
-        <span className="grow">{t('Sources')}</span>
+    <aside className="lib-nav sc-grp-nav rs-nav">
+      <div className="rs-src-list">
+        {list.length === 0 && <div className="sc-grp-empty">{t('No source')}</div>}
+        {list.map((r) => (
+          <SourceRow
+            key={r.id}
+            className="rs-src"
+            selected={r.id === current}
+            title={r.name}
+            onClick={() => void navigate(`${base}/${r.id}`)}
+            pic={
+              <>
+                {live(r) && <img key={tick} src={`/api/recorders/${r.id}/thumb.jpg?v=${tick}`} alt="" onError={(e) => (e.currentTarget.style.display = 'none')} />}
+                {!live(r) && <span className="sc-pic-off">OFF</span>}
+                {receiving(status[r.id]) && <Receiving compact />}
+              </>
+            }
+            logo={<RecLogo rec={r} size="sm" />}
+            name={r.name}
+          />
+        ))}
       </div>
-      {groups.length === 0 && <div className="sc-grp-empty">{t('No source')}</div>}
-      {groups.map((g) => (
-        <div key={g.key} className="sc-grp">
-          {g.label && (
-            <div className="sc-grp-title">
-              {g.label} <span className="sc-grp-n">{g.items.length}</span>
-            </div>
-          )}
-          {g.items.map((r) => (
-            <SourceRow
-              key={r.id}
-              className="sc-grp-it"
-              selected={r.id === current}
-              title={r.name}
-              onClick={() => void navigate(`${base}/${r.id}`)}
-              pic={live(r) ? <img key={tick} src={`/api/recorders/${r.id}/thumb.jpg?v=${tick}`} alt="" onError={(e) => (e.currentTarget.style.display = 'none')} /> : null}
-              logo={<RecLogo rec={r} size="sm" />}
-              name={r.name}
-            />
-          ))}
-        </div>
-      ))}
     </aside>
   );
 }

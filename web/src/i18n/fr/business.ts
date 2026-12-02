@@ -483,7 +483,6 @@ export const business: Record<string, string> = {
   'since {h}': 'depuis {h}',
   'Every source already records all the time.': 'Toutes les sources enregistrent déjà en continu.',
   // Extraction, Streamer: the sources in two groups
-  'Loop to cut in': 'Boucle à extraire',
   'No source': 'Aucune source',
   'Source stopped': 'Source arrêtée',
   // NDI sources
