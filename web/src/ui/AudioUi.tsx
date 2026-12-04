@@ -1,7 +1,7 @@
 // VU-meters over the picture, and the volume / mute control of a player.
 import { useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { VuLive } from '@strata/ui';
-import { Volume1, Volume2, VolumeX } from 'lucide-react';
+import { Headphones, Volume1, Volume2, VolumeX } from 'lucide-react';
 import { AudioOut } from '../audio';
 import { useDisplayPref } from '../displayPrefs';
 import { t } from '../i18n';
@@ -62,6 +62,35 @@ export function VolumeControl({ volume, setVolume, muted, setMuted }: { volume: 
         }}
         onKeyDown={(e) => e.stopPropagation()}
       />
+    </div>
+  );
+}
+
+/** The headphones beside the meters (as the mixer of Restream): their level, in %, and the mute. */
+export function PhonesFader({ volume, setVolume, muted, setMuted }: { volume: number; setVolume: (v: number) => void; muted: boolean; setMuted: (m: boolean) => void }) {
+  const level = muted ? 0 : volume;
+  return (
+    <div className="sc-phones">
+      <Headphones size={13} className="sc-phones-ic" aria-hidden />
+      <input
+        type="range"
+        className="sc-phones-fader"
+        min={0}
+        max={1}
+        step={0.01}
+        value={level}
+        data-tip={t('Headphones')}
+        aria-label={t('Headphones')}
+        onChange={(e) => {
+          setVolume(Number(e.target.value));
+          if (muted) setMuted(false);
+        }}
+        onKeyDown={(e) => e.stopPropagation()}
+      />
+      <b className="sc-phones-pct">{Math.round(level * 100)}</b>
+      <button type="button" className={`sc-phones-mute ${muted ? 'on' : ''}`} data-tip={muted ? t('Sound on') : t('Mute')} data-keys="M" aria-pressed={muted} onClick={() => setMuted(!muted)}>
+        {muted || volume === 0 ? <VolumeX size={13} /> : <Volume2 size={13} />}
+      </button>
     </div>
   );
 }

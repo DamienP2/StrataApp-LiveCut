@@ -12,7 +12,7 @@ import { LoopPlayer, type RunInfo } from '../player';
 import { ClipPreview } from './ClipPreview';
 import { clock, day, duration, fpsOf, parseTimecode, timecode } from '../tc';
 import { Empty } from '../ui/Empty';
-import { Meters, VolumeControl, useAudioOut } from '../ui/AudioUi';
+import { Meters, PhonesFader, VolumeControl, useAudioOut } from '../ui/AudioUi';
 import { ClipLevel } from '../ui/ClipLevel';
 import { matrix, STEREO, type Channels } from '../ui/Channels';
 import { GrainCache } from '../audio';
@@ -670,10 +670,11 @@ function Editor({ rec }: { rec: Recorder }) {
             {receiving(recSt) && (!pos || live) && <Receiving off={recSt?.disconnected} />}
             {page.over}
           </div>
-          {/* The sound levels: their own column, beside the picture. */}
+          {/* The sound levels: their own column, beside the picture, with the headphones' level. */}
           {run?.audio && (
             <div className="sc-meter-col">
               <Meters out={audio.out} overlay={false} />
+              <PhonesFader volume={audio.volume} setVolume={audio.setVolume} muted={audio.muted} setMuted={audio.setMuted} />
             </div>
           )}
         </div>
@@ -721,7 +722,8 @@ function Editor({ rec }: { rec: Recorder }) {
             </select>
           )}
           {run?.audio && <ClipLevel out={audio.out} gain={gain} onGain={setGain} channels={channels} onChannels={(c) => setChannels({ ...channels, ...c })} measure={measurePeak} measureKey={`${mIn?.wall}|${mOut?.wall}|${kind}|${audioTrack}`} />}
-          <VolumeControl volume={audio.volume} setVolume={audio.setVolume} muted={audio.muted} setMuted={audio.setMuted} />
+          {/* Without sound, no meters: the volume stays here. */}
+          {!run?.audio && <VolumeControl volume={audio.volume} setVolume={audio.setVolume} muted={audio.muted} setMuted={audio.setMuted} />}
         </div>
         {/* The clip: its kind, its in and out (the timeline's E and S), its length (its name in the extraction window). */}
         <div className="sc-clipbar">
