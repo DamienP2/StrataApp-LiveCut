@@ -207,7 +207,7 @@ function SelectedSource({ rec, timezone }: { rec: Recorder | null; timezone: str
           </span>
         )}
         {receiving(st) ? (
-          <Receiving />
+          <Receiving off={st?.disconnected} />
         ) : (
           <>
             {state === 'nosignal' && (
@@ -560,7 +560,7 @@ function SourceHead({ rec, canRec, mayStop, selected, onSelect, onMenu }: { rec:
         {!recording && !rec.enabled && state !== 'starting' && <span className="sc-pic-off">OFF</span>}
         {recording && <ContentFlags st={st} compact />}
         {receiving(st) ? (
-          <Receiving compact />
+          <Receiving compact off={st?.disconnected} />
         ) : (
           state === 'nosignal' && (
             <span className="sc-cal-pic-msg">

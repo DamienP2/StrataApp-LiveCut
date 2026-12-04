@@ -45,7 +45,7 @@ export function SourceGroups({ current, base }: { kind?: 'extract'; current?: st
               <>
                 {live(r) && <img key={tick} src={`/api/recorders/${r.id}/thumb.jpg?v=${tick}`} alt="" onError={(e) => (e.currentTarget.style.display = 'none')} />}
                 {!live(r) && <span className="sc-pic-off">OFF</span>}
-                {receiving(status[r.id]) && <Receiving compact />}
+                {receiving(status[r.id]) && <Receiving compact off={status[r.id]?.disconnected} />}
               </>
             }
             logo={<RecLogo rec={r} size="sm" />}

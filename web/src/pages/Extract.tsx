@@ -684,7 +684,7 @@ function Editor({ rec }: { rec: Recorder }) {
               </div>
             )}
             {/* The source starts, or is read again: said over the picture while at the live (the past plays as usual). */}
-            {receiving(recSt) && (!pos || live) && <Receiving />}
+            {receiving(recSt) && (!pos || live) && <Receiving off={recSt?.disconnected} />}
             {page.over}
           </div>
         </div>
