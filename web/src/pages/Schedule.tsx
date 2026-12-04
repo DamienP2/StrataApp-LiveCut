@@ -9,7 +9,7 @@ import { createPortal } from 'react-dom';
 import { useDisplayPref } from '../displayPrefs';
 import { kindOf, SOURCE_KINDS } from '../ui/sourceKinds';
 import { useShallow } from 'zustand/react/shallow';
-import { CalendarClock, ChevronLeft, ChevronRight, EyeOff, Plus, Scissors, Trash2, TriangleAlert, Tv, WifiOff, X } from 'lucide-react';
+import { BrushCleaning, CalendarClock, ChevronLeft, ChevronRight, EyeOff, Plus, Scissors, Trash2, TriangleAlert, Tv, WifiOff, X } from 'lucide-react';
 import { api, can, serverEvents, serverNow, useApp } from '../store';
 import { locale, t, tc } from '../i18n';
 import { navigate } from '../router';
@@ -26,6 +26,7 @@ import type { Programme, Recorder, Slot } from '../types';
 import { explainGuard } from '../ui/guard';
 import { showError } from '../ui/serverError';
 import { recWithLoop } from '../ui/RecLoop';
+import { ClearLoops, fmtBytes } from './ClearLoops';
 
 /** 1 = Monday … 7 = Sunday: their short names in the interface's language. */
 function dayNames(): string[] {
@@ -51,6 +52,8 @@ export function Schedule() {
   const mayStop = (r: Recorder) => can.has(user, 'control.rec.stop') || (can.has(user, 'control.rec.stop.own') && r.recBy === user?.id);
   const [slots, setSlots] = useState<Slot[] | null>(null);
   const [edit, setEdit] = useState<{ slot: Slot | null; initial?: Partial<Slot> } | null>(null);
+  // Emptying loops (administrators): all of them to choose from, or one source.
+  const [clearing, setClearing] = useState<{ one?: string } | null>(null);
   const load = useCallback(async () => {
     try {
       setSlots((await api<{ slots: Slot[] }>('GET', '/api/schedules')).slots);
@@ -127,6 +130,7 @@ export function Schedule() {
             onHide={hide}
             onOpen={(slot) => setEdit({ slot })}
             onNew={(initial) => setEdit({ slot: null, initial })}
+            onClear={can.admin(user) ? (r) => setClearing({ one: r?.id }) : undefined}
           />
         )}
       </div>
@@ -148,6 +152,7 @@ export function Schedule() {
         <span className="spacer" />
         <span className="cr-hint">{t('Right click on a source: more actions')}</span>
       </nav>
+      {clearing && <ClearLoops recorders={all} one={clearing.one} onClose={() => setClearing(null)} />}
       {edit && <SlotModal slot={edit.slot} initial={edit.initial} recorders={programmed} preset={null} names={names} timezone={timezone} admin={edit.slot ? mayEdit(edit.slot) : admin} onClose={() => setEdit(null)} />}
     </div>
   );
@@ -638,7 +643,7 @@ function EpgCard({ g, r, x, y, timezone, admin }: { g: Programme; r: Recorder; x
   );
 }
 
-function Calendar(p: { recorders: Recorder[]; slots: Slot[]; timezone: string; admin: boolean; canRec: boolean; mayStop: (r: Recorder) => boolean; selected: Recorder | null; recordingCount: number; onSelect: (r: Recorder) => void; onHide: (r: Recorder) => void; onOpen: (s: Slot) => void; onNew: (initial: Partial<Slot>) => void }) {
+function Calendar(p: { recorders: Recorder[]; slots: Slot[]; timezone: string; admin: boolean; canRec: boolean; mayStop: (r: Recorder) => boolean; selected: Recorder | null; recordingCount: number; onSelect: (r: Recorder) => void; onHide: (r: Recorder) => void; onOpen: (s: Slot) => void; onNew: (initial: Partial<Slot>) => void; onClear?: (r?: Recorder) => void }) {
   const { recorders, slots, timezone, admin, canRec, mayStop, onOpen, onNew } = p;
   // 6 h by default (from an hour ago), 12 h, a day, a week.
   const [view, setView] = useDisplayPref<View>('schedule.view', '6h');
@@ -775,6 +780,11 @@ function Calendar(p: { recorders: Recorder[]; slots: Slot[]; timezone: string; a
               ]}
               onChange={pick}
             />
+            {p.onClear && (
+              <button type="button" className="btn cr-clear" data-tip={t('Empty the loops…')} aria-label={t('Empty the loops…')} onClick={() => p.onClear?.()}>
+                <BrushCleaning size={15} />
+              </button>
+            )}
             {admin && (
               <button type="button" className="btn primary" onClick={() => onNew({ recorder: p.selected?.id })}>
                 <Plus size={13} /> {t('New recording')}
@@ -834,6 +844,7 @@ function Calendar(p: { recorders: Recorder[]; slots: Slot[]; timezone: string; a
                     ...(admin ? [{ label: t('Programme a recording…'), icon: <CalendarClock size={14} />, onClick: () => onNew({ recorder: r.id }) }] : []),
                     'sep',
                     { label: t('Take out of the Control Room'), icon: <EyeOff size={14} />, onClick: () => p.onHide(r) },
+                    ...(p.onClear ? ['sep' as const, { label: t('Empty the loop…'), icon: <BrushCleaning size={14} />, danger: true, onClick: () => p.onClear?.(r) }] : []),
                   ])
                 }
               />
@@ -993,10 +1004,3 @@ function TzWarning({ timezone, admin }: { timezone: string; admin: boolean }) {
   );
 }
 
-/** A size in bytes, readable. */
-function fmtBytes(n: number): string {
-  if (!n) return '0';
-  const u = ['B', 'KB', 'MB', 'GB', 'TB'];
-  const i = Math.min(u.length - 1, Math.floor(Math.log(n) / Math.log(1024)));
-  return `${(n / 1024 ** i).toLocaleString(locale(), { maximumFractionDigits: i > 2 ? 1 : 0 })} ${t(u[i])}`;
-}

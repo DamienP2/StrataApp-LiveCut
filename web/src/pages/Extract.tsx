@@ -10,7 +10,7 @@ import { Receiving, receiving } from '../ui/Receiving';
 import { navigate } from '../router';
 import { LoopPlayer, type RunInfo } from '../player';
 import { ClipPreview } from './ClipPreview';
-import { behind, clock, day, duration, fpsOf, parseTimecode, timecode } from '../tc';
+import { clock, day, duration, fpsOf, parseTimecode, timecode } from '../tc';
 import { Empty } from '../ui/Empty';
 import { Meters, VolumeControl, useAudioOut } from '../ui/AudioUi';
 import { ClipLevel } from '../ui/ClipLevel';
@@ -666,31 +666,31 @@ function Editor({ rec }: { rec: Recorder }) {
                 </span>
               </div>
             )}
-            {run?.audio && <Meters out={audio.out} />}
-            {/* Over the picture, top left: on the live, a red badge; behind it, how far, and the way back.
-                A source that does not record has no live: nothing. */}
-            {recording && (
-              <div className="sc-live-pin">
-                {live && ago < 30_000 ? (
-                  <span className="sc-live-on" data-tip={t('The newest frames, as they are recorded')}>
-                    <span className="sc-rec" /> {t('LIVE')}
-                  </span>
-                ) : (
-                  <button className="btn sc-live-go" data-tip={t('Back to live')} data-keys="⇧ L" onClick={goLive}>
-                    <ChevronsRight size={14} /> {t('Live')}
-                    {pos && <span className="sc-live-behind">{behind(ago)}</span>}
-                  </button>
-                )}
-              </div>
-            )}
             {/* The source starts, or is read again: said over the picture while at the live (the past plays as usual). */}
             {receiving(recSt) && (!pos || live) && <Receiving off={recSt?.disconnected} />}
             {page.over}
           </div>
+          {/* The sound levels: their own column, beside the picture. */}
+          {run?.audio && (
+            <div className="sc-meter-col">
+              <Meters out={audio.out} overlay={false} />
+            </div>
+          )}
         </div>
         {page.below && <div className="sc-pagebar">{page.below}</div>}
         <div className="sc-transport">
           <div className="sc-tc-big">{pos ? timecode(pos.wall, fps, timezone) : '--:--:--:--'}</div>
+          {/* At the live, a red badge; behind it, the way back. A source that does not record has no live. */}
+          {recording &&
+            (live && ago < 30_000 ? (
+              <span className="sc-live-on" data-tip={t('The newest frames, as they are recorded')}>
+                <span className="sc-rec" /> {t('LIVE')}
+              </span>
+            ) : (
+              <button className="btn sc-live-go" data-tip={t('Back to live')} data-keys="⇧ L" onClick={goLive}>
+                <ChevronsRight size={14} /> {t('LIVE')}
+              </button>
+            ))}
           <Transport acts={acts} rate={rate} playing={playing} hasIn={!!mIn} hasOut={!!mOut} />
           <div className="sc-sep" />
           <button className="ctl wide" data-tip={t('Set the in point here')} data-keys="I" onClick={markIn} disabled={!pos}>

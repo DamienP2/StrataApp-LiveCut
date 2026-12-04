@@ -35,9 +35,10 @@ export function useAudioOut(video: RefObject<HTMLVideoElement | null>, page = 'p
 }
 
 /** The meters of what is heard, over the picture: the Strata meter (dBFS scale, peak hold). */
-export function Meters({ out }: { out: AudioOut | null }) {
+/** Over the picture (`overlay`), or in a column of its own beside it. */
+export function Meters({ out, overlay = true }: { out: AudioOut | null; overlay?: boolean }) {
   const read = useMemo(() => (out ? () => out.peaks() : null), [out]);
-  return <VuLive className="sc-meters" overlay read={read} names={['L', 'R']} />;
+  return <VuLive className={overlay ? 'sc-meters' : 'sc-meters-col'} overlay={overlay} read={read} names={['L', 'R']} />;
 }
 
 export function VolumeControl({ volume, setVolume, muted, setMuted }: { volume: number; setVolume: (v: number) => void; muted: boolean; setMuted: (m: boolean) => void }) {
