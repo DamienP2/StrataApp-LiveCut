@@ -41,6 +41,20 @@ pub struct Place {
     pub created_by: String,
     /// The clip delivered ("": none yet).
     pub clip: String,
+    /// The newsroom's story it is for.
+    pub story: String,
+    /// The journalists who make it (a task for them here).
+    pub assignees: Vec<String>,
+}
+
+/// What the newsroom says of a place in its description (`{"story": …, "for": […]}`); else nothing.
+fn about(description: &str) -> (String, Vec<String>) {
+    let v: Value = serde_json::from_str(description.trim()).unwrap_or(Value::Null);
+    let story = cut(v["story"].as_str().unwrap_or(""), 120);
+    let mut who: Vec<String> = v["for"].as_array().into_iter().flatten().filter_map(|x| x.as_str()).map(|x| cut(x, 80)).filter(|x| !x.is_empty()).collect();
+    who.dedup();
+    who.truncate(20);
+    (story, who)
 }
 
 #[derive(Default)]
@@ -124,6 +138,7 @@ struct Ask {
     obj_dur: u64,
     #[serde(rename = "createdBy")]
     created_by: String,
+    description: String,
 }
 
 fn cut(s: &str, max: usize) -> String {
@@ -149,6 +164,13 @@ async fn create(State(s): State<Shared>, Json(a): Json<Ask>) -> ApiResult<Json<V
                     p.name = cut(&a.obj_slug, 120);
                 }
                 p.secs = secs;
+                let (story, who) = about(&a.description);
+                if !story.is_empty() {
+                    p.story = story;
+                }
+                if !who.is_empty() {
+                    p.assignees = who;
+                }
                 let p = p.clone();
                 drop(list);
                 object(&s, &p)
@@ -168,6 +190,8 @@ async fn create(State(s): State<Shared>, Json(a): Json<Ask>) -> ApiResult<Json<V
                     created_at: now_ms(),
                     created_by: cut(&a.created_by, 80),
                     clip: String::new(),
+                    story: about(&a.description).0,
+                    assignees: about(&a.description).1,
                 };
                 list.push(p.clone());
                 drop(list);
@@ -195,6 +219,7 @@ fn item_view(s: &Shared, list: &[Place], story: &Value, it: &Value, air: &str) -
         "item": it["id"],
         "slug": place.map(|p| p.name.clone()).unwrap_or_else(|| it["slug"].as_str().unwrap_or("").to_string()),
         "place": place.map(|p| p.id.clone()),
+        "assignees": place.map(|p| p.assignees.clone()).unwrap_or_default(),
         "clip": clip.as_ref().map(|c| json!({"id": c.id, "name": c.name})),
         "secs": secs,
         "ready": clip.is_some(),
@@ -234,7 +259,7 @@ async fn newsroom(State(s): State<Shared>, CurrentUser(me): CurrentUser) -> ApiR
         .filter(|p| !used.contains(&p.id))
         .map(|p| {
             let clip = s.clips.get(&p.clip);
-            json!({"place": p.id, "slug": p.name, "group": p.group, "secs": p.secs, "ready": clip.is_some(), "clip": clip.map(|c| json!({"id": c.id, "name": c.name}))})
+            json!({"place": p.id, "slug": p.name, "group": p.group, "storySlug": if p.story.is_empty() { Value::Null } else { json!(p.story) }, "assignees": p.assignees, "secs": p.secs, "ready": clip.is_some(), "clip": clip.map(|c| json!({"id": c.id, "name": c.name}))})
         })
         .collect();
     Ok(Json(json!({"runningOrders": out, "waiting": waiting})))

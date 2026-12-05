@@ -17,6 +17,7 @@ import { ClipPlayer } from './ClipPlayer';
 import { groupName, loadGroups, useGroups, type Group } from '../groups';
 import { showError } from '../ui/serverError';
 import { openContextMenu } from '../ui/ContextMenu';
+import { navigate } from '../router';
 import { KIND_TAG, sendClips, sendStateText, useSends, useSendTargets, type SendJob } from '../sends';
 import { retrySend, SendsPanel } from '../ui/SendsPanel';
 
@@ -54,6 +55,8 @@ interface NewsItem {
   secs: number;
   ready: boolean;
   onAir?: boolean;
+  /** The journalists who make it. */
+  assignees?: string[];
 }
 interface News {
   runningOrders: { id: string; name: string; room: string; items: NewsItem[] }[];
@@ -216,12 +219,14 @@ export function Clips() {
     }
   };
 
+  /** A place for this account: a task to do. */
+  const mine = (x: NewsItem) => !!user && (x.assignees ?? []).some((a) => [user.username, user.displayName].some((n) => n && n.toLowerCase() === a.toLowerCase()));
   const newsItems = [...(news?.runningOrders.flatMap((r) => r.items) ?? []), ...(news?.waiting ?? [])];
   const tabs: { id: Tab; label: string; n: number }[] = [
     { id: 'mine', label: t('My clips'), n: count.mine },
     { id: 'shared', label: t('Shared with me'), n: count.shared },
     ...(seesAll ? [{ id: 'all' as Tab, label: t('All clips'), n: count.all }] : []),
-    ...(newsItems.length ? [{ id: 'news' as Tab, label: t('Newsroom'), n: newsItems.filter((x) => !x.ready).length }] : []),
+    ...(newsItems.length ? [{ id: 'news' as Tab, label: t('Newsroom'), n: newsItems.filter((x) => !x.ready && (mine(x) || !(x.assignees ?? []).length)).length }] : []),
   ];
   const deliver = async (place: string, clip: string) => {
     try {
@@ -241,14 +246,22 @@ export function Clips() {
         .map((c) => ({ label: c.name, side: duration(c.frames, fpsOf(c.fpsNum, c.fpsDen)), onClick: () => void deliver(place, c.id) })),
     );
   const newsRow = (x: NewsItem, n: number) => (
-    <div key={`${x.item ?? x.place}`} className={`cl-news-row ${x.onAir ? 'air' : ''}`}>
+    <div key={`${x.item ?? x.place}`} className={`cl-news-row ${x.onAir ? 'air' : ''} ${mine(x) && !x.ready ? 'mine' : ''}`}>
       <span className="n">{n}</span>
       <span className="story">{x.storySlug ?? x.group ?? ''}</span>
-      <strong>{x.slug}</strong>
+      <strong>
+        {x.slug}
+        {(x.assignees ?? []).length > 0 && <small className="who">{x.assignees!.join(', ')}</small>}
+      </strong>
       <span className="clip">{x.clip?.name ?? ''}</span>
       <span className="dur">{x.secs > 0 ? `${Math.floor(x.secs / 60)}:${String(x.secs % 60).padStart(2, '0')}` : ''}</span>
       {x.onAir && <span className="badge bad">{t('On air')}</span>}
       <span className={`badge ${x.ready ? '' : 'warn'}`}>{x.ready ? t('Delivered') : t('Missing')}</span>
+      {x.place && !x.ready && (
+        <button type="button" className="btn ghost" onClick={() => void navigate('/extract')}>
+          <Clapperboard size={13} /> {t('Extract')}
+        </button>
+      )}
       {x.place && !x.ready && (
         <button type="button" className="btn ghost" onClick={(e) => deliverMenu(e, x.place!)}>
           <Upload size={13} /> {t('Deliver')} ▾
