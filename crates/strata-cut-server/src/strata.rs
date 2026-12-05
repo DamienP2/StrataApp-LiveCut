@@ -28,7 +28,12 @@ pub fn routes() -> Router<Shared> {
 /// The clips shared with everyone as MOS objects, for the Core's MOS device. Only the Core, on this
 /// machine, reaches `/strata/…` (its relay never forwards them from a browser).
 async fn mos_objects(State(s): State<Shared>) -> Json<Value> {
-    Json(s.clips.mos_objects())
+    let mut v = s.clips.mos_objects();
+    // The places the newsroom waits for, each with its clip once delivered.
+    if let Some(list) = v["objects"].as_array_mut() {
+        list.extend(crate::places::mos_objects(&s));
+    }
+    Json(v)
 }
 
 /// The Core changed what it sets for LiveCut: read again now.

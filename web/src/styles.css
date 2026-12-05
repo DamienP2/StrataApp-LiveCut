@@ -1998,6 +1998,14 @@ th .gr-ico, .gr-opt .gr-ico { width: 22px; height: 22px; border-radius: 6px; }
 .cl-kinds { display: flex; flex-direction: column; gap: 22px; }
 .cl-kind-head { display: flex; align-items: center; gap: 7px; margin: 0 0 10px; font-size: 13px; font-weight: 600; color: var(--text-2); text-transform: uppercase; letter-spacing: .04em; }
 .cl-kind-head small { font-weight: 500; color: var(--text-3); }
+/* The newsroom's videos, in the order of the running order. */
+.cl-news { border: 1px solid var(--line); border-radius: 10px; background: var(--panel); overflow: hidden; }
+.cl-news-row { display: grid; grid-template-columns: 28px minmax(120px, 1fr) minmax(140px, 1.4fr) minmax(100px, 1fr) 56px auto auto auto; align-items: center; gap: 10px; padding: 7px 12px; border-top: 1px solid var(--line); font-size: 13px; min-height: 40px; }
+.cl-news-row:first-child { border-top: 0; }
+.cl-news-row.air { background: var(--panel-2); }
+.cl-news-row .n, .cl-news-row .dur { color: var(--text-3); font-variant-numeric: tabular-nums; }
+.cl-news-row .story, .cl-news-row .clip { color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cl-news-row strong { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* REC while it records: its loop, changed from the same menu without stopping. */
 .sc-recseg button.rec.on:not(:disabled) { cursor: pointer; }

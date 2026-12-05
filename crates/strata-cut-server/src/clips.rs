@@ -82,7 +82,7 @@ impl Kind {
 }
 
 /// A clip as a MOS object: a time base of the frame rate's numerator, durations in 1/num s.
-fn mos_object(c: &Clip) -> Value {
+pub(crate) fn mos_object(c: &Clip) -> Value {
     let (kind, dur) = match c.kind {
         Kind::Video => ("VIDEO", c.frames as u64 * c.fps_den.max(1) as u64),
         Kind::Audio => ("AUDIO", c.frames as u64 * c.fps_den.max(1) as u64),
@@ -97,6 +97,9 @@ fn mos_object(c: &Clip) -> Value {
         "objTB": c.fps_num.max(1),
         "objDur": dur,
         "description": description,
+        // Played in a page (the newsroom's player), and its picture: paths here.
+        "proxy": if c.kind == Kind::Image { Value::Null } else { json!(format!("/api/clips/{}/download?inline=1", c.id)) },
+        "thumb": format!("/api/clips/{}/thumb.jpg", c.id),
     })
 }
 
@@ -351,6 +354,20 @@ impl Clips {
         list.sort_by_key(|c| std::cmp::Reverse(c.created_at));
         let objects: Vec<Value> = list.iter().take(500).map(mos_object).collect();
         json!({ "objects": objects })
+    }
+
+    /// A clip delivered to the newsroom: everyone sees it.
+    pub(crate) fn share_with_all(&self, id: &str) {
+        {
+            let mut list = self.clips.lock().unwrap();
+            let Some(c) = list.iter_mut().find(|c| c.id == id) else { return };
+            if c.share.all {
+                return;
+            }
+            c.share.all = true;
+        }
+        self.save();
+        self.clips_changed();
     }
 
     pub fn get(&self, id: &str) -> Option<Clip> {

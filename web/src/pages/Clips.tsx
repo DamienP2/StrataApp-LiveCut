@@ -39,7 +39,26 @@ function within(ms: number, now: number): string {
   return rtf.format(Math.round(s / 86400), 'day');
 }
 
-type Tab = 'mine' | 'shared' | 'all';
+type Tab = 'mine' | 'shared' | 'all' | 'news';
+
+/** A video the newsroom plays: of a running order (in its order), or a place not yet in one. */
+interface NewsItem {
+  story?: string;
+  storySlug?: string;
+  item?: string;
+  slug: string;
+  group?: string;
+  /** The place to fill (none: a clip put in the story as it is). */
+  place: string | null;
+  clip: { id: string; name: string } | null;
+  secs: number;
+  ready: boolean;
+  onAir?: boolean;
+}
+interface News {
+  runningOrders: { id: string; name: string; room: string; items: NewsItem[] }[];
+  waiting: NewsItem[];
+}
 
 /** The kinds of clips, in the order the page shows them. */
 const KINDS: { id: 'video' | 'audio' | 'image'; label: string; icon: ReactNode }[] = [
@@ -106,6 +125,17 @@ export function Clips() {
     void loadGroups();
   }, [load]);
   useChanged('clips', load);
+  // What the newsroom waits for (the Core's running orders, the places asked).
+  const [news, setNews] = useState<News | null>(null);
+  const loadNews = useCallback(async () => {
+    try {
+      setNews(await api<News>('GET', '/api/newsroom'));
+    } catch {
+      setNews(null);
+    }
+  }, []);
+  useEffect(() => void loadNews(), [loadNews]);
+  useChanged('newsroom', loadNews);
   useChanged('groups', () => void loadGroups());
   // A clip gone (deleted here or elsewhere), or no longer on this tab, is no longer ticked.
   const all = clips ?? [];
@@ -186,11 +216,51 @@ export function Clips() {
     }
   };
 
+  const newsItems = [...(news?.runningOrders.flatMap((r) => r.items) ?? []), ...(news?.waiting ?? [])];
   const tabs: { id: Tab; label: string; n: number }[] = [
     { id: 'mine', label: t('My clips'), n: count.mine },
     { id: 'shared', label: t('Shared with me'), n: count.shared },
     ...(seesAll ? [{ id: 'all' as Tab, label: t('All clips'), n: count.all }] : []),
+    ...(newsItems.length ? [{ id: 'news' as Tab, label: t('Newsroom'), n: newsItems.filter((x) => !x.ready).length }] : []),
   ];
+  const deliver = async (place: string, clip: string) => {
+    try {
+      await api('PUT', `/api/places/${place}`, { clip });
+    } catch (e) {
+      showError(e);
+    }
+  };
+  /** The clips to deliver: its videos it may share, the newest first. */
+  const deliverMenu = (e: React.MouseEvent, place: string) =>
+    openContextMenu(
+      e,
+      all
+        .filter((c) => (c.kind ?? 'video') === 'video' && mayShare(c))
+        .sort((a, b) => b.createdAt - a.createdAt)
+        .slice(0, 40)
+        .map((c) => ({ label: c.name, side: duration(c.frames, fpsOf(c.fpsNum, c.fpsDen)), onClick: () => void deliver(place, c.id) })),
+    );
+  const newsRow = (x: NewsItem, n: number) => (
+    <div key={`${x.item ?? x.place}`} className={`cl-news-row ${x.onAir ? 'air' : ''}`}>
+      <span className="n">{n}</span>
+      <span className="story">{x.storySlug ?? x.group ?? ''}</span>
+      <strong>{x.slug}</strong>
+      <span className="clip">{x.clip?.name ?? ''}</span>
+      <span className="dur">{x.secs > 0 ? `${Math.floor(x.secs / 60)}:${String(x.secs % 60).padStart(2, '0')}` : ''}</span>
+      {x.onAir && <span className="badge bad">{t('On air')}</span>}
+      <span className={`badge ${x.ready ? '' : 'warn'}`}>{x.ready ? t('Delivered') : t('Missing')}</span>
+      {x.place && !x.ready && (
+        <button type="button" className="btn ghost" onClick={(e) => deliverMenu(e, x.place!)}>
+          <Upload size={13} /> {t('Deliver')} ▾
+        </button>
+      )}
+      {x.place && x.ready && (
+        <button type="button" className="btn ghost" onClick={() => void deliver(x.place!, '')}>
+          {t('Take back')}
+        </button>
+      )}
+    </div>
+  );
   // The newest first; the clip shown on the right: the one clicked, else the first.
   // Grouped by kind of clip (videos, sounds, images), the latest first in each.
   const byKind = KINDS.map((k) => ({ ...k, clips: shown.filter((c) => (c.kind ?? 'video') === k.id).sort((a, b) => b.start - a.start) })).filter((g) => g.clips.length > 0);
@@ -278,7 +348,7 @@ export function Clips() {
               <div className="segmented cl-seg" role="tablist">
                 {tabs.map((x) => (
                   <button key={x.id} type="button" role="tab" aria-selected={tab === x.id} className={tab === x.id ? 'on' : ''} onClick={() => setTab(x.id)}>
-                    {x.id === 'mine' ? <Clapperboard size={13} /> : x.id === 'shared' ? <UsersRound size={13} /> : <Globe2 size={13} />}
+                    {x.id === 'mine' ? <Clapperboard size={13} /> : x.id === 'shared' ? <UsersRound size={13} /> : x.id === 'news' ? <Film size={13} /> : <Globe2 size={13} />}
                     {x.label} <small>{x.n}</small>
                   </button>
                 ))}
@@ -299,7 +369,29 @@ export function Clips() {
             </div>
           )}
           <div className="cl-scroll">
-            {list.length === 0 ? (
+            {tab === 'news' && news ? (
+              <div className="cl-kinds">
+                {news.runningOrders.map((r) => (
+                  <section key={r.id} className="cl-kind">
+                    <h3 className="cl-kind-head">
+                      <Film size={14} /> {r.name} {r.room && <small>{r.room}</small>}
+                      <small>
+                        {r.items.filter((x) => x.ready).length}/{r.items.length}
+                      </small>
+                    </h3>
+                    <div className="cl-news">{r.items.map((x, i) => newsRow(x, i + 1))}</div>
+                  </section>
+                ))}
+                {news.waiting.length > 0 && (
+                  <section className="cl-kind">
+                    <h3 className="cl-kind-head">
+                      <Hourglass size={14} /> {t('Not in a running order')} <small>{news.waiting.length}</small>
+                    </h3>
+                    <div className="cl-news">{news.waiting.map((x, i) => newsRow(x, i + 1))}</div>
+                  </section>
+                )}
+              </div>
+            ) : list.length === 0 ? (
               <div className="empty big">
                 {q || source ? <Search size={22} /> : <Clapperboard size={22} />}
                 <p>{q || source ? t('No match') : tab === 'shared' ? t('No clip is shared with you') : t('No clip')}</p>

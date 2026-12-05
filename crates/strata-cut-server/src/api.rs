@@ -44,6 +44,7 @@ pub fn router() -> Router<Shared> {
         .merge(crate::ws::routes())
         .merge(crate::recorder::routes())
         .merge(crate::clips::routes())
+        .merge(crate::places::routes())
         .merge(crate::sends::routes())
         .merge(crate::streams::routes())
 }

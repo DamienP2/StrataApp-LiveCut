@@ -671,4 +671,10 @@ export const business: Record<string, string> = {
   '{n} loops emptied': '{n} boucles vidées',
   'Empty the loop of “{name}”': 'Vider la boucle de « {name} »',
   'Empty {n} loops': 'Vider {n} boucles',
+  'Newsroom': 'Rédaction',
+  'Delivered': 'Livré',
+  'Missing': 'Manquant',
+  'Deliver': 'Livrer',
+  'Take back': 'Reprendre',
+  'Not in a running order': 'Hors conducteur',
 };

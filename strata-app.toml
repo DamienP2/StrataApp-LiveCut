@@ -143,3 +143,5 @@ sources = true
 
 [mos]
 objects = "/strata/mos/objects"
+kind = "video"
+create = "/strata/mos/create"

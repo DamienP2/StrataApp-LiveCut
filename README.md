@@ -22,6 +22,16 @@ gère pour toutes les applis en a été retiré.
 - **Programmation** : chaque source s'enregistre en continu, pendant ses créneaux, ou pas du tout.
 
 
+## La rédaction (Strata Newsroom)
+
+LiveCut est un connecteur vidéo de la rédaction (`[mos] kind = "video"`, par l'appareil MOS du Core) :
+
+- les clips partagés avec tout le monde sont des objets MOS, avec leur lecture et leur image ;
+- la rédaction réserve des places (« vidéo à fournir », `POST /strata/mos/create`) ;
+- *Clips › Rédaction* : les vidéos de chaque conducteur dans l'ordre, livrées ou manquantes ;
+  « Livrer » remplit une place avec un de ses clips (alors partagé avec tout le monde) ;
+- chaque vidéo d'un conducteur est dite prête ou non à la rédaction (`POST /api/mos/stat` du Core).
+
 ## Réglages
 
 Ce qui est propre à LiveCut (onglet *Réglages*, administrateurs) : par source, la boucle et le débit

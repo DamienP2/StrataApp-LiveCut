@@ -27,6 +27,7 @@ mod mixer;
 mod pages;
 mod paths;
 mod perf;
+mod places;
 mod prefs;
 mod procs;
 mod program;
@@ -379,6 +380,8 @@ pub async fn serve(args: RunArgs, stop_rx: watch::Receiver<bool>) -> anyhow::Res
         });
         // What each source, Streamer, clip… costs, sampled every 2 s.
         resources::start(shared.clone());
+        // The newsroom's running orders and places (the Core's MOS device).
+        tokio::spawn(places::run(shared.clone()));
         let mut app = api::router();
         app = match &args.web_dir {
             Some(dir) => app.fallback_service(
