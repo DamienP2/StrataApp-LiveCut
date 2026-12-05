@@ -140,3 +140,6 @@ name = "Ceux des autres : supprimer"
 
 [scopes]
 sources = true
+
+[mos]
+objects = "/strata/mos/objects"

@@ -81,6 +81,25 @@ impl Kind {
     }
 }
 
+/// A clip as a MOS object: a time base of the frame rate's numerator, durations in 1/num s.
+fn mos_object(c: &Clip) -> Value {
+    let (kind, dur) = match c.kind {
+        Kind::Video => ("VIDEO", c.frames as u64 * c.fps_den.max(1) as u64),
+        Kind::Audio => ("AUDIO", c.frames as u64 * c.fps_den.max(1) as u64),
+        Kind::Image => ("STILL", 0),
+    };
+    let description = [c.recorder_name.as_str(), c.created_by.as_str()].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" · ");
+    json!({
+        "objID": format!("livecut:{}", c.id),
+        "objSlug": c.name,
+        "objGroup": c.recorder_name,
+        "objType": kind,
+        "objTB": c.fps_num.max(1),
+        "objDur": dur,
+        "description": description,
+    })
+}
+
 /// The formats a clip is made in: its kind, its name, its file's extension (the first of a kind:
 /// what is made when none is said).
 pub const FORMATS: [(Kind, &str, &str); 10] = [
@@ -323,6 +342,15 @@ impl Clips {
         }
         self.clips_changed();
         Some(clip)
+    }
+
+    /// The clips shared with everyone, as MOS objects for the Core's MOS device (`livecut:<id>`):
+    /// the newsroom system lists them and puts them in its stories. Newest first, at most 500.
+    pub fn mos_objects(&self) -> Value {
+        let mut list: Vec<Clip> = self.clips.lock().unwrap().iter().filter(|c| c.share.all).cloned().collect();
+        list.sort_by_key(|c| std::cmp::Reverse(c.created_at));
+        let objects: Vec<Value> = list.iter().take(500).map(mos_object).collect();
+        json!({ "objects": objects })
     }
 
     pub fn get(&self, id: &str) -> Option<Clip> {
@@ -1025,6 +1053,18 @@ async fn purge(c: Arc<Clips>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_clip_as_a_mos_object() {
+        let c: Clip = serde_json::from_value(json!({
+            "id": "c7", "name": "Interview", "recorder": "r1", "recorderName": "Studio A", "start": 0, "frames": 250,
+            "fpsNum": 30000, "fpsDen": 1001, "format": "master", "size": 1, "createdAt": 1, "createdBy": "Ada"
+        }))
+        .unwrap();
+        let o = mos_object(&c);
+        assert_eq!((o["objID"].as_str(), o["objType"].as_str(), o["objTB"].as_u64(), o["objDur"].as_u64()), (Some("livecut:c7"), Some("VIDEO"), Some(30000), Some(250 * 1001)));
+        assert_eq!(o["description"], "Studio A · Ada");
+    }
 
     #[test]
     fn a_clip_on_its_channels() {

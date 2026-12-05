@@ -1,6 +1,7 @@
 //! What LiveCut tells the Core about its own settings (Strata Core › LiveCut): the sections, their
 //! fields and their values (`GET /strata/settings`), the values changed (`PUT`); and the Core
-//! saying that what it sets for LiveCut changed (`POST /strata/changed`). LiveCut has no settings
+//! saying that what it sets for LiveCut changed (`POST /strata/changed`); its clips shared with
+//! everyone as MOS objects for the Core's MOS device (`GET /strata/mos/objects`). LiveCut has no settings
 //! pages of its own: they are all in the Core (docs/APPLIS.md of the Core).
 use axum::{
     extract::State,
@@ -18,7 +19,16 @@ use crate::{
 };
 
 pub fn routes() -> Router<Shared> {
-    Router::new().route("/strata/settings", get(get_settings).put(put_settings)).route("/strata/changed", post(changed))
+    Router::new()
+        .route("/strata/settings", get(get_settings).put(put_settings))
+        .route("/strata/changed", post(changed))
+        .route("/strata/mos/objects", get(mos_objects))
+}
+
+/// The clips shared with everyone as MOS objects, for the Core's MOS device. Only the Core, on this
+/// machine, reaches `/strata/…` (its relay never forwards them from a browser).
+async fn mos_objects(State(s): State<Shared>) -> Json<Value> {
+    Json(s.clips.mos_objects())
 }
 
 /// The Core changed what it sets for LiveCut: read again now.
