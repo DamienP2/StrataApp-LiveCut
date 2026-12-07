@@ -904,10 +904,11 @@ fn channel_peaks(said: &str) -> Vec<f64> {
 }
 
 /// The free space where clips are made (the Extraction says when one would not fit).
-async fn space(State(s): State<Shared>, CurrentUser(_me): CurrentUser) -> Json<Value> {
+async fn space(State(s): State<Shared>, CurrentUser(me): CurrentUser) -> ApiResult<Json<Value>> {
+    require(me.can_extract() || me.can("clips.access"))?;
     let dir = s.clips.dir();
     let free = crate::api::blocking(move || crate::recorder::disk_space(&dir).map(|(_, f)| f)).await.ok().flatten();
-    Json(json!({ "free": free }))
+    Ok(Json(json!({ "free": free })))
 }
 
 /// The clips this account sees: its own, those shared with it (an admin: all), each with who
@@ -955,9 +956,19 @@ fn allowed(s: &Shared, me: &crate::auth::User, id: &str, act: &str) -> ApiResult
         .find(|c| c.id == id)
         .cloned()
         .ok_or_else(|| not_found("clip"))?;
+    verdict(&clip, me, act)?;
+    Ok(clip)
+}
+
+/// May this account do this with the clip: yes, no (403), or it does not even see it (404).
+fn verdict(clip: &Clip, me: &crate::auth::User, act: &str) -> ApiResult<()> {
     let groups = crate::groups::of(me);
+    // The clips are the Clips page's: without it, none.
+    if !me.can("clips.access") {
+        return Err((StatusCode::FORBIDDEN, "you do not have the rights for this".into()));
+    }
     if clip.may(me, &groups, act) {
-        Ok(clip)
+        Ok(())
     } else if clip.visible(me, &groups) {
         Err((StatusCode::FORBIDDEN, "you do not have the rights for this".into()))
     } else {
@@ -1133,8 +1144,20 @@ mod tests {
         c.share = Share { all: true, groups: vec![] };
         assert!(c.shared_with(&[]) && !c.mine(&bob));
         // A clip made before the accounts were kept: nobody's until `adopt` gives it its maker.
-        let old = Clip { owner: String::new(), share: Share::default(), ..c };
+        let old = Clip { owner: String::new(), share: Share::default(), ..c.clone() };
         assert!(!old.mine(&ana) && !old.mine(&bob));
+        // The rights the Core gives: each act its own, and nothing without the Clips page.
+        let with = |r: &[&str]| crate::auth::User { rights: Some(r.iter().map(|x| x.to_string()).collect()), ..ana.clone() };
+        let code = |r: Result<(), (StatusCode, String)>| r.err().map(|e| e.0);
+        assert_eq!(code(verdict(&c, &with(&["clips.access", "clips.own.view", "clips.own.delete"]), "delete")), None);
+        assert_eq!(code(verdict(&c, &with(&["clips.access", "clips.own.view"]), "delete")), Some(StatusCode::FORBIDDEN));
+        assert_eq!(code(verdict(&c, &with(&["clips.own.view", "clips.own.delete"]), "delete")), Some(StatusCode::FORBIDDEN));
+        assert_eq!(code(verdict(&c, &with(&["clips.access", "clips.own.download"]), "download")), None);
+        // Ana's clip shared with all: Bob sees it, it is not his to delete.
+        let bob_r = crate::auth::User { rights: Some(vec!["clips.access".into(), "clips.own.view".into(), "clips.own.delete".into()]), ..bob.clone() };
+        assert_eq!(code(verdict(&c, &bob_r, "view")), None);
+        assert_eq!(code(verdict(&c, &bob_r, "delete")), Some(StatusCode::FORBIDDEN));
+        assert_eq!(code(verdict(&old, &bob_r, "view")), Some(StatusCode::NOT_FOUND));
     }
 
     #[test]

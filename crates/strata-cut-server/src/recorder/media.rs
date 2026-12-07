@@ -110,9 +110,10 @@ async fn core_preview(
 /// A recorder's logo (an SVG is shown as an image only/// A recorder's logo (an SVG is shown as an image only: no script of its own runs).
 async fn logo_get(
     State(s): State<Shared>,
-    CurrentUser(_): CurrentUser,
+    CurrentUser(me): CurrentUser,
     UrlPath(id): UrlPath<String>,
 ) -> ApiResult<Response> {
+    require(sees(&me, &id))?;
     s.recorders.get(&id).ok_or_else(|| not_found("recorder"))?;
     let (path, mime) = super::logo::find(s.recorders.data_dir(), &id).ok_or_else(|| not_found("logo"))?;
     let bytes = tokio::fs::read(&path).await.map_err(|_| not_found("logo"))?;
@@ -159,7 +160,10 @@ async fn logo_delete(State(s): State<Shared>, CurrentUser(me): CurrentUser, UrlP
 }
 
 async fn list(State(s): State<Shared>, CurrentUser(me): CurrentUser) -> Json<Value> {
-    // Only its sources.
+    // Only its sources; none for who opens no page.
+    if !crate::ws::may_open(&me) {
+        return Json(Value::Array(Vec::new()));
+    }
     Json(crate::ws::only_seen(&me, s.recorders.list_json(me.is_admin()), "id"))
 }
 

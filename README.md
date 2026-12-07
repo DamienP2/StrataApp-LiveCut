@@ -46,7 +46,11 @@ groupe du Core peut faire (groupes, droits) ; le délai du direct affiché et la
 - **Les comptes, les groupes, la connexion, l'annuaire (SSO)** : LiveCut reçoit la personne
   connectée par les en-têtes `X-Strata-*` du Core. Un administrateur des serveurs est
   administrateur de LiveCut ; les autres ont ce que leurs groupes du Core reçoivent dans LiveCut
-  (*Réglages › Accès* : droits, sources, serveurs de fichiers, destinations).
+  (*Réglages › Accès* : droits, sources, serveurs de fichiers, destinations). Chaque requête est
+  vérifiée avec les droits (`X-Strata-Rights`) et les sources (`X-Strata-Sources`) du moment ;
+  qui n'a aucune page n'a rien (temps réel, sources, jauges, serveurs de fichiers). Un changement
+  dans le Core (`POST /strata/changed`) ferme les connexions ouvertes : chaque page se reconnecte
+  aussitôt avec ses droits du moment, sans être rechargée (relue aussi toutes les 30 s).
 - **Le matériel et la réception** : cartes DeckLink, NDI, ST 2110, flux réseau entrants.
 - **La santé** : le journal (ce que LiveCut écrit sur sa sortie), les alertes (LiveCut déclare les
   siennes au Core : source perdue, image noire ou figée, silence, direct coupé, disque plein),

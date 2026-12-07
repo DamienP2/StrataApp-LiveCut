@@ -9,7 +9,7 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { ArrowLeft, ArrowRight, Globe, Hand, Move, RotateCw, X } from 'lucide-react';
 import { t } from '../i18n';
-import { api } from '../store';
+import { api, useApp } from '../store';
 import { showError } from './serverError';
 
 export type PageMode = 'view' | 'pilot';
@@ -232,6 +232,8 @@ const BUTTONS = ['left', 'middle', 'right'];
 
 /** The whole page as it is now; the mouse, the wheel and the keyboard sent to it; the frame on air over it. */
 function Pilot({ recId, W, H, frame, setFrame, loading, onExit }: { recId: string; W: number; H: number; frame: Crop; setFrame: (c: Crop) => void; loading: boolean; onExit: () => void }) {
+  // Each reconnection (the rights changed): the live view asked again.
+  const hellos = useApp((s) => s.hellos);
   const box = useRef<HTMLDivElement>(null);
   const queue = useRef<object[]>([]);
   const moved = useRef<object | null>(null);
@@ -355,7 +357,7 @@ function Pilot({ recId, W, H, frame, setFrame, loading, onExit }: { recId: strin
         queue.current.push({ kind: 'mouse', type: 'wheel', ...at(e), dx: e.deltaX, dy: e.deltaY, mods: mods(e) });
       }}
     >
-      <img className="pt-live" src={live(recId)} alt="" draggable={false} />
+      <img key={hellos} className="pt-live" src={live(recId)} alt="" draggable={false} />
       {loading && <span className="pt-veil" />}
       <div className="pt-frame" style={rect}>
         <span className="pt-grip" onPointerDown={(e) => onFrameDown(e, 'move')} onPointerMove={onFrameMove} onPointerUp={() => (drag.current = null)}>

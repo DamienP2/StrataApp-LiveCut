@@ -133,6 +133,8 @@ interface AppStore {
   allRecorders: Recorder[];
   status: Record<string, RecorderStatus>;
   jobs: Job[];
+  /** Hellos received: each reconnection (with the rights of now) gives a new one. */
+  hellos: number;
   init: () => Promise<void>;
   logout: () => Promise<void>;
   connect: () => void;
@@ -151,6 +153,29 @@ function applyUser(u: PublicUser | null) {
   setLang(u.lang);
   setTheme(u.theme || 'dark');
 }
+
+/** What the server checks of the account: a change means the rights changed. */
+const rightsOf = (u: PublicUser | null | undefined) => JSON.stringify([u?.role, u?.perms, u?.sources, u?.groups]);
+
+/** In case the Core's word was missed: the rights read again every 30 s; changed, the page takes
+ * them and reconnects (its real time then follows them). */
+function watchRights(get: () => AppStore) {
+  setInterval(() => {
+    if (!wanted || document.hidden) return;
+    void fetch('/api/auth/state', { credentials: 'same-origin' })
+      .then(async (r) => {
+        if (r.status === 401 || r.status === 403) return location.reload();
+        if (!r.ok) return;
+        const auth = (await r.json()) as AuthState;
+        if (rightsOf(auth.user) === rightsOf(get().auth?.user)) return;
+        useApp.setState({ auth });
+        retry = 0;
+        socket?.close();
+      })
+      .catch(() => {});
+  }, 30_000);
+}
+let watching = false;
 
 /** The account's rights again, after a refused connection. No longer let in by the Core: the
  * page reloads (the Core says why). */
@@ -181,6 +206,7 @@ export const useApp = create<AppStore>((set, get) => ({
   allRecorders: [],
   status: {},
   jobs: [],
+  hellos: 0,
 
   init: async () => {
     for (;;) {
@@ -206,6 +232,10 @@ export const useApp = create<AppStore>((set, get) => ({
 
   connect: () => {
     wanted = true;
+    if (!watching) {
+      watching = true;
+      watchRights(get);
+    }
     if (socket) return;
     const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`);
     socket = ws;
@@ -230,6 +260,7 @@ export const useApp = create<AppStore>((set, get) => ({
             allRecorders: (e.recorders as Recorder[]) ?? [],
             status: Object.fromEntries(((e.status as RecorderStatus[]) ?? []).map((s) => [s.id, s])),
             jobs: (e.jobs as Job[]) ?? [],
+            hellos: get().hellos + 1,
           });
           const a = get().auth;
           if (a && e.user) set({ auth: { ...a, user: e.user as PublicUser, serverName: (e.serverName as string) ?? a.serverName } });

@@ -126,6 +126,7 @@ struct PlayerTrace {
 /// The browser's player went back during the first minute of a live: what led to it, in the
 /// journal (Système › Santé) for the support. A few per user and per 10 minutes.
 async fn player_trace(CurrentUser(me): CurrentUser, Json(t): Json<PlayerTrace>) -> ApiResult<StatusCode> {
+    require(crate::ws::may_open(&me))?;
     static SEEN: std::sync::Mutex<Vec<(String, i64)>> = std::sync::Mutex::new(Vec::new());
     let now = crate::recorder::now_ms();
     {
@@ -154,7 +155,8 @@ async fn player_trace(CurrentUser(me): CurrentUser, Json(t): Json<PlayerTrace>) 
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn metrics(State(s): State<Shared>, CurrentUser(_me): CurrentUser) -> ApiResult<Json<Value>> {
+async fn metrics(State(s): State<Shared>, CurrentUser(me): CurrentUser) -> ApiResult<Json<Value>> {
+    require(crate::ws::may_open(&me))?;
     let m = blocking(crate::perf::machine).await?;
     // The load of each resource, in % (the top bar's gauge shows the highest): the processor,
     // the memory, the fullest disk of the loops and the clips, the bandwidth going out against

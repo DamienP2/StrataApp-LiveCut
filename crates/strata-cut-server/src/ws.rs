@@ -26,14 +26,14 @@ async fn upgrade(
     ws: WebSocketUpgrade,
 ) -> Response {
     // Only who may open one of LiveCut's pages.
-    if !may_connect(&me) {
+    if !may_open(&me) {
         return (axum::http::StatusCode::FORBIDDEN, "you do not have the rights for this").into_response();
     }
     ws.on_upgrade(move |socket| run(s, me, socket))
 }
 
-/// May open one of LiveCut's pages (the real time is theirs).
-fn may_connect(me: &User) -> bool {
+/// May open one of LiveCut's pages (the real time, the sources' list, the gauges are theirs).
+pub fn may_open(me: &User) -> bool {
     ["control.access", "cut.access", "clips.access"].iter().any(|p| me.can(p))
 }
 
@@ -74,9 +74,15 @@ fn for_me(me: &User, text: &str) -> Option<String> {
 /// and gets its person's rights and sources as they are now (a connection keeps those of its start).
 const RECONNECT: &str = r#"{"type":"reconnect"}"#;
 
-/// Asks every open page to reconnect (the Core said what people may see or do changed).
-pub fn reconnect_all(s: &Shared) {
-    s.events.send(Audience::All, json!({"type": "reconnect"}));
+/// Asks every open page to reconnect (the Core said what people may see or do changed); the
+/// live views of the web pages end too, and are asked again with the rights of now.
+pub fn reconnect_all(events: &crate::state::Events) {
+    events.send(Audience::All, json!({"type": "reconnect"}));
+}
+
+/// Is this event the one that asks every page to reconnect?
+pub fn is_reconnect(json: &str) -> bool {
+    json == RECONNECT
 }
 
 /// Does this user receive an event sent to `a`?
@@ -119,7 +125,7 @@ async fn run(s: Shared, me: User, mut socket: WebSocket) {
                             break;
                         }
                     }
-                    if &*ev.json == RECONNECT {
+                    if is_reconnect(&ev.json) {
                         break;
                     }
                 }
@@ -139,6 +145,28 @@ async fn run(s: Shared, me: User, mut socket: WebSocket) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rights_changed_closes_every_page() {
+        let events = crate::state::Events::new(8);
+        let mut rx = events.subscribe();
+        reconnect_all(&events);
+        let ev = rx.try_recv().unwrap();
+        assert!(ev.audience == Audience::All && is_reconnect(&ev.json));
+    }
+
+    #[test]
+    fn pages_open_to_their_rights_only() {
+        let mut u = crate::auth::test_user("v", false, &[]);
+        u.rights = Some(vec![]);
+        assert!(!may_open(&u));
+        u.rights = Some(vec!["clips.access".into()]);
+        assert!(may_open(&u));
+        assert!(may_open(&crate::auth::test_user("a", true, &[])));
+        // Without the Control Room: no schedules, a source not given cut out.
+        u.sources = Some(vec![]);
+        assert!(for_me(&u, r#"{"type":"schedules","slots":[]}"#).is_none());
+    }
 
     #[test]
     fn audiences() {

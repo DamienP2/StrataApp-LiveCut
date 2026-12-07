@@ -1223,14 +1223,24 @@ async fn live(State(s): State<Shared>, CurrentUser(me): CurrentUser, UrlPath(id)
         Bytes::from(part)
     };
     let head = futures_util::stream::iter(first.as_ref().map(part).into_iter().map(Ok::<Bytes, std::io::Error>));
-    let stream = futures_util::stream::unfold(rx, |mut rx| async move {
+    // The rights changed in the Core: the view ends, and is asked again with those of now.
+    let events = s.events.subscribe();
+    let stream = futures_util::stream::unfold((rx, events), |(mut rx, mut events)| async move {
         loop {
-            match rx.recv().await {
+            let got = tokio::select! {
+                got = rx.recv() => got,
+                ev = events.recv() => match ev {
+                    Ok(ev) if crate::ws::is_reconnect(&ev.json) => return None,
+                    Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(_) => return None,
+                },
+            };
+            match got {
                 Ok(jpeg) => {
                     let mut part = format!("--frame\r\nContent-Type: image/jpeg\r\nContent-Length: {}\r\n\r\n", jpeg.len()).into_bytes();
                     part.extend_from_slice(&jpeg);
                     part.extend_from_slice(b"\r\n");
-                    return Some((Ok::<Bytes, std::io::Error>(Bytes::from(part)), rx));
+                    return Some((Ok::<Bytes, std::io::Error>(Bytes::from(part)), (rx, events)));
                 }
                 Err(broadcast::error::RecvError::Lagged(_)) => continue,
                 Err(_) => return None,

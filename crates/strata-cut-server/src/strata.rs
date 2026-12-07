@@ -41,7 +41,7 @@ async fn changed(State(s): State<Shared>) -> StatusCode {
     crate::core::mark_changed();
     // Ce que chacun peut voir ou faire a pu changer (droits, groupes, accès) : les pages ouvertes
     // se reconnectent, et reçoivent les droits du moment de chacun sans être rechargées.
-    crate::ws::reconnect_all(&s);
+    crate::ws::reconnect_all(&s.events);
     StatusCode::NO_CONTENT
 }
 

@@ -1150,6 +1150,10 @@ async fn list_targets(State(s): State<Shared>, CurrentUser(me): CurrentUser) -> 
                 .collect(),
         ));
     }
+    // None for who opens no page.
+    if !crate::ws::may_open(&me) {
+        return Json(Value::Array(Vec::new()));
+    }
     // Those it may send to, and those clips go to by themselves (shown, not chosen).
     Json(Value::Array(
         all.iter()
@@ -1350,6 +1354,7 @@ async fn retry(State(s): State<Shared>, CurrentUser(me): CurrentUser, UrlPath(id
 
 /// Cancels a send waiting or going; a send done or failed: its record taken away.
 async fn dismiss(State(s): State<Shared>, CurrentUser(me): CurrentUser, UrlPath(id): UrlPath<String>) -> ApiResult<StatusCode> {
+    require(me.can("clips.access") || me.can("cut.access"))?;
     let x = s.sends.list.lock().unwrap().iter().find(|x| x.id == id).cloned().ok_or_else(|| not_found("send"))?;
     if !may_act(&s, &me, &x) {
         return Err((StatusCode::FORBIDDEN, "you do not have the rights for this".into()));
