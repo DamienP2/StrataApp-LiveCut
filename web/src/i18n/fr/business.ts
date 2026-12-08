@@ -609,13 +609,8 @@ export const business: Record<string, string> = {
   'role|Clip encoding': 'Encodage de l’extrait',
   'role|Short tasks': 'Tâches courtes',
   'role|Interface and measures': 'Interface et mesures',
-  // Control Room (sources collées au menu, onglets en bas)
-  '“{name}” is no longer in the Control Room': '« {name} » n’est plus dans la Control Room',
-  'Sources taken out of the Control Room': 'Sources retirées de la Control Room',
-  'Every source of the Core is here': 'Toutes les sources du Core sont là',
-  'Every source is taken out of the Control Room: the « + » below brings them back.': 'Toutes les sources sont retirées de la Control Room : le « + » en bas les ramène.',
+  // Control Room (onglets en bas)
   'Kinds of sources': 'Types de sources',
-  'Bring back a source': 'Ramener une source',
   'Right click on a source: more actions': 'Clic droit sur une source : plus d’actions',
   tracks: 'pistes',
   track: 'piste',
@@ -629,7 +624,6 @@ export const business: Record<string, string> = {
   'Space used · {name}': 'Espace utilisé · {name}',
   'Open in Extraction': 'Ouvrir dans Extraction',
   'Programme a recording…': 'Programmer un enregistrement…',
-  'Take out of the Control Room': 'Retirer de la Control Room',
   'All sources': 'Toutes',
   next: 'suivant',
   // Extraits (vignettes, fiche à droite, sources en onglets)

@@ -9,7 +9,7 @@ import { createPortal } from 'react-dom';
 import { useDisplayPref } from '../displayPrefs';
 import { kindOf, SOURCE_KINDS } from '../ui/sourceKinds';
 import { useShallow } from 'zustand/react/shallow';
-import { BrushCleaning, CalendarClock, ChevronLeft, ChevronRight, EyeOff, Plus, Scissors, Trash2, TriangleAlert, Tv, WifiOff, X } from 'lucide-react';
+import { BrushCleaning, CalendarClock, ChevronLeft, ChevronRight, Plus, Scissors, Trash2, TriangleAlert, Tv, WifiOff, X } from 'lucide-react';
 import { api, can, serverEvents, serverNow, useApp } from '../store';
 import { locale, t, tc } from '../i18n';
 import { navigate } from '../router';
@@ -79,9 +79,8 @@ export function Schedule() {
   // unless one is already recording.
   // In the alphabetical order of their labels (the ones given in the Core).
   const all = recorders.filter((r) => r.protocol !== 'pattern' && (kindOf(r) !== 'mxl' || r.enabled)).sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }));
-  // The sources taken out of the Control Room (this browser): back with the « + ».
-  const [hidden, setHidden] = useDisplayPref<string[]>('schedule.hidden', []);
-  const programmed = all.filter((r) => !hidden.includes(r.id));
+  // Every source is shown.
+  const programmed = all;
   const status = useApp((s) => s.status);
   const recording = (r: Recorder) => r.enabled || ['recording', 'starting'].includes(status[r.id]?.state ?? '');
   // One kind of source only (its key), the ones recording, or all: the tabs at the bottom.
@@ -92,19 +91,6 @@ export function Schedule() {
   const [selId, setSel] = useDisplayPref<string>('schedule.sel', '');
   const selected = programmed.find((r) => r.id === selId) ?? shown[0] ?? programmed[0] ?? null;
   const names = useMemo(dayNames, []);
-  const hide = (r: Recorder) => {
-    setHidden((h) => [...h.filter((x) => x !== r.id), r.id]);
-    toast(t('“{name}” is no longer in the Control Room', { name: r.name }));
-  };
-  const addMenu = (e: React.MouseEvent) => {
-    const back = all.filter((r) => hidden.includes(r.id));
-    openContextMenu(
-      e,
-      back.length
-        ? [{ note: t('Sources taken out of the Control Room') }, ...back.map((r) => ({ label: r.name, icon: SOURCE_KINDS.find((k) => k.key === kindOf(r))?.icon, onClick: () => setHidden((h) => h.filter((x) => x !== r.id)) }))]
-        : [{ note: t('Every source of the Core is here') }],
-    );
-  };
   if (!slots) return <div className="loading">{t('Loading…')}</div>;
 
   return (
@@ -114,7 +100,7 @@ export function Schedule() {
         {programmed.length === 0 ? (
           <div className="empty big">
             <CalendarClock size={22} />
-            <p>{all.length ? t('Every source is taken out of the Control Room: the « + » below brings them back.') : t('No recorder yet.')}</p>
+            <p>{t('No recorder yet.')}</p>
           </div>
         ) : (
           <Calendar
@@ -127,7 +113,6 @@ export function Schedule() {
             selected={selected}
             recordingCount={programmed.filter(recording).length}
             onSelect={(r) => setSel(r.id)}
-            onHide={hide}
             onOpen={(slot) => setEdit({ slot })}
             onNew={(initial) => setEdit({ slot: null, initial })}
             onClear={can.admin(user) ? (r) => setClearing({ one: r?.id }) : undefined}
@@ -145,9 +130,6 @@ export function Schedule() {
         ))}
         <button type="button" className={kind === 'rec' ? 'on' : ''} onClick={() => setKind('rec')}>
           <span className="sc-rec" /> {t('Recording')} <small>{programmed.filter(recording).length}</small>
-        </button>
-        <button type="button" className="cr-add" aria-label={t('Bring back a source')} data-tip={t('Bring back a source')} onClick={addMenu}>
-          <Plus size={16} />
         </button>
         <span className="spacer" />
         <span className="cr-hint">{t('Right click on a source: more actions')}</span>
@@ -643,7 +625,7 @@ function EpgCard({ g, r, x, y, timezone, admin }: { g: Programme; r: Recorder; x
   );
 }
 
-function Calendar(p: { recorders: Recorder[]; slots: Slot[]; timezone: string; admin: boolean; canRec: boolean; mayStop: (r: Recorder) => boolean; selected: Recorder | null; recordingCount: number; onSelect: (r: Recorder) => void; onHide: (r: Recorder) => void; onOpen: (s: Slot) => void; onNew: (initial: Partial<Slot>) => void; onClear?: (r?: Recorder) => void }) {
+function Calendar(p: { recorders: Recorder[]; slots: Slot[]; timezone: string; admin: boolean; canRec: boolean; mayStop: (r: Recorder) => boolean; selected: Recorder | null; recordingCount: number; onSelect: (r: Recorder) => void; onOpen: (s: Slot) => void; onNew: (initial: Partial<Slot>) => void; onClear?: (r?: Recorder) => void }) {
   const { recorders, slots, timezone, admin, canRec, mayStop, onOpen, onNew } = p;
   // 6 h by default (from an hour ago), 12 h, a day, a week.
   const [view, setView] = useDisplayPref<View>('schedule.view', '6h');
@@ -842,8 +824,6 @@ function Calendar(p: { recorders: Recorder[]; slots: Slot[]; timezone: string; a
                     { note: r.name },
                     { label: t('Open in Extraction'), icon: <Scissors size={14} />, onClick: () => void navigate(`/extract/${r.id}`) },
                     ...(admin ? [{ label: t('Programme a recording…'), icon: <CalendarClock size={14} />, onClick: () => onNew({ recorder: r.id }) }] : []),
-                    'sep',
-                    { label: t('Take out of the Control Room'), icon: <EyeOff size={14} />, onClick: () => p.onHide(r) },
                     ...(p.onClear ? ['sep' as const, { label: t('Empty the loop…'), icon: <BrushCleaning size={14} />, danger: true, onClick: () => p.onClear?.(r) }] : []),
                   ])
                 }
