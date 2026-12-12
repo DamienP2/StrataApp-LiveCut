@@ -224,6 +224,26 @@ impl Core {
         )
     }
 
+    /// Un POST dont le statut compte (`404` : le bail d'un GPU rendu) : le statut et la réponse.
+    pub fn post_status(&self, path: &str, body: &Value) -> Result<(u16, Value), String> {
+        let url = format!("{}{path}", self.base);
+        let mut res = self
+            .agent
+            .post(&url)
+            .header(APP_HEADER, app_id())
+            .header("Content-Type", "application/json")
+            .send(body.to_string())
+            .map_err(|e| format!("Core {path}: {e}"))?;
+        let status = res.status().as_u16();
+        let text = res.body_mut().read_to_string().unwrap_or_default();
+        Ok((status, serde_json::from_str(&text).unwrap_or(Value::String(text))))
+    }
+
+    pub fn delete(&self, path: &str) -> Result<Value, String> {
+        let url = format!("{}{path}", self.base);
+        Self::answer(path, self.agent.delete(&url).header(APP_HEADER, app_id()).call())
+    }
+
     /// Une image du Core (l'aperçu d'une source).
     pub fn image(&self, path: &str) -> Result<Vec<u8>, String> {
         let url = format!("{}{path}", self.base);

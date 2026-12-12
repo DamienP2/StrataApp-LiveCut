@@ -22,6 +22,7 @@ use crate::{
     api::{bad, internal, new_id, not_found, require, ApiResult},
     auth::CurrentUser,
     config::ServerConfig,
+    gpu::{self, Card},
     program::Route,
     recorder::{now_ms, Manager, Pin},
     state::{Audience, Events, Shared},
@@ -184,6 +185,8 @@ pub struct Job {
     pub progress: f64,
     pub message: String,
     pub clip: Option<String>,
+    /// Waiting for the GPU (the Core's queue: the live goes first).
+    pub gpu_wait: bool,
     #[serde(skip)]
     req: ClipRequest,
     #[serde(skip)]
@@ -280,9 +283,9 @@ pub struct Clips {
     clips: Mutex<Vec<Clip>>,
     jobs: Mutex<Vec<Job>>,
     wake: Notify,
-    /// The running job's FFmpeg, to cancel it.
-    /// The job being cut: (its id, its recorder, FFmpeg's pid).
-    running: Mutex<Option<(String, String, u32)>>,
+    /// The job being cut, to cancel it; `stop` wakes it while it waits for a GPU.
+    running: Mutex<Option<Running>>,
+    stop: Notify,
     /// Clips older than this many days are deleted (0 = kept).
     keep_days: std::sync::atomic::AtomicU32,
     /// Told of each clip made (with the places chosen for it, and who asked) and deleted: the sends.
@@ -307,6 +310,7 @@ impl Clips {
             jobs: Mutex::new(Vec::new()),
             wake: Notify::new(),
             running: Mutex::new(None),
+            stop: Notify::new(),
             keep_days: cfg.clips_keep_days.into(),
             made: std::sync::OnceLock::new(),
             gone: std::sync::OnceLock::new(),
@@ -459,7 +463,7 @@ impl Clips {
         for job in &dropped {
             self.recorders.unpin(job);
         }
-        let running = self.running.lock().unwrap().as_ref().filter(|(_, r, _)| r == id).map(|(j, _, _)| j.clone());
+        let running = self.running.lock().unwrap().as_ref().filter(|r| r.recorder == id).map(|r| r.job.clone());
         if let Some(job) = running {
             self.cancel_running(&job);
         }
@@ -468,11 +472,160 @@ impl Clips {
 
     /// Stops the cutting of this job (only this one: the next may have started meanwhile).
     fn cancel_running(&self, job: &str) {
-        if let Some((_, _, pid)) = self.running.lock().unwrap().as_ref().filter(|(j, _, _)| j == job) {
-            // SAFETY: a signal to the FFmpeg this job started (still running, as it is still listed).
+        if let Some(r) = self.running.lock().unwrap().as_mut().filter(|r| r.job == job) {
+            r.cancelled = true;
+        }
+        self.signal(job, libc::SIGKILL);
+        self.stop.notify_waiters();
+    }
+
+    fn cancelled(&self, job: &str) -> bool {
+        self.running.lock().unwrap().as_ref().is_some_and(|r| r.job == job && r.cancelled)
+    }
+
+    /// A signal to this job's FFmpeg (stop, go on, kill), if it runs.
+    fn signal(&self, job: &str, sig: i32) {
+        if let Some(pid) = self.running.lock().unwrap().as_ref().filter(|r| r.job == job).and_then(|r| r.pid) {
+            // SAFETY: a signal to the FFmpeg this job started (not yet reaped: its pid is still its own).
             unsafe {
-                libc::kill(*pid as i32, libc::SIGKILL);
+                libc::kill(pid as i32, sig);
             }
+        }
+    }
+
+    /// Says whether the job waits for the GPU (told once, when it changes).
+    fn set_wait(&self, id: &str, on: bool) {
+        let changed = self.jobs.lock().unwrap().iter_mut().find(|j| j.id == id).is_some_and(|j| std::mem::replace(&mut j.gpu_wait, on) != on);
+        if changed {
+            self.jobs_changed();
+        }
+    }
+
+    /// Waits for its turn in the Core's GPU queue (the live first), then says where to encode. A
+    /// Core that no longer answers: the card as the recordings use it.
+    async fn gpu_turn(&self, job: &Job, lease: &mut Option<gpu::Lease>, mut order: Option<gpu::Order>) -> Result<Card, String> {
+        let mut lost = 0;
+        loop {
+            match order {
+                Some(gpu::Order::Running(card)) => {
+                    self.set_wait(&job.id, false);
+                    return Ok(card);
+                }
+                Some(gpu::Order::Cancelled) => return Err("cancelled".into()),
+                Some(_) => lost = 0,
+                None => lost += 1,
+            }
+            if lease.is_none() || lost >= LOST_BEATS {
+                *lease = None;
+                self.set_wait(&job.id, false);
+                return Ok(Card::Nvenc(None));
+            }
+            self.set_wait(&job.id, true);
+            tokio::select! { _ = self.stop.notified() => {}, _ = tokio::time::sleep(BEAT) => {} }
+            if self.cancelled(&job.id) {
+                return Err("cancelled".into());
+            }
+            order = beat(lease, None, None).await;
+        }
+    }
+
+    /// Runs one FFmpeg of a job, with its progress; on a GPU, does what the Core says (pause,
+    /// go on, give the card back).
+    async fn run(&self, job: &Job, args: Vec<String>, dur: f64, lease: &mut Option<gpu::Lease>) -> Ran {
+        let mut cmd = tokio::process::Command::new(&self.recorders.ffmpeg);
+        // The cards numbered as the Core numbers them (`-gpu`, `-hwaccel_device`).
+        cmd.args(&args).env("CUDA_DEVICE_ORDER", "PCI_BUS_ID").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+        crate::recorder::lower_priority(&mut cmd, 19);
+        let mut child = match cmd.spawn() {
+            Ok(c) => c,
+            Err(e) => return Ran::Failed(vec![format!("cannot start ffmpeg: {e}")]),
+        };
+        let pid = child.id();
+        crate::procs::tag(pid, format!("clip:{}", job.id), "Clip encoding");
+        if let Some(r) = self.running.lock().unwrap().as_mut().filter(|r| r.job == job.id) {
+            r.pid = pid;
+        }
+        // Cancelled while it started.
+        if self.cancelled(&job.id) {
+            self.signal(&job.id, libc::SIGKILL);
+        }
+        let mut lines = tokio::io::BufReader::new(child.stdout.take().unwrap()).lines();
+        let stderr = child.stderr.take().unwrap();
+        let err_task = tokio::spawn(async move {
+            let mut said = std::collections::VecDeque::new();
+            let mut lines = tokio::io::BufReader::new(stderr).lines();
+            while let Ok(Some(l)) = lines.next_line().await {
+                said.push_back(l);
+                if said.len() > 30 {
+                    said.pop_front();
+                }
+            }
+            Vec::from(said)
+        });
+        let mut tick = tokio::time::interval(BEAT);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        tick.tick().await;
+        let (mut last, mut p, mut paused, mut requeued, mut lost) = (Instant::now(), 0.0, false, false, 0);
+        loop {
+            tokio::select! {
+                l = lines.next_line() => match l {
+                    // How far it is: the time written (a sound alone has no frames).
+                    Ok(Some(l)) => {
+                        if let Some(us) = l.strip_prefix("out_time_us=").and_then(|f| f.trim().parse::<f64>().ok()) {
+                            if dur > 0.0 {
+                                p = (us / 1e6 / dur).clamp(0.0, 0.99);
+                                if last.elapsed() > Duration::from_millis(400) {
+                                    last = Instant::now();
+                                    self.set_job(&job.id, |j| j.progress = p);
+                                }
+                            }
+                        }
+                    }
+                    _ => break,
+                },
+                _ = tick.tick(), if lease.is_some() => {
+                    let order = beat(lease, Some(p * 100.0), pid).await;
+                    lost = if order.is_some() { 0 } else { lost + 1 };
+                    match order {
+                        Some(gpu::Order::Running(_)) if paused => {
+                            self.signal(&job.id, libc::SIGCONT);
+                            paused = false;
+                            self.set_wait(&job.id, false);
+                        }
+                        Some(gpu::Order::Paused) if !paused => {
+                            self.signal(&job.id, libc::SIGSTOP);
+                            paused = true;
+                            self.set_wait(&job.id, true);
+                        }
+                        Some(gpu::Order::Queued) => {
+                            requeued = true;
+                            self.signal(&job.id, libc::SIGKILL);
+                        }
+                        Some(gpu::Order::Cancelled) => self.cancel_running(&job.id),
+                        // The Core silent too long: the card kept, without it.
+                        None if lost >= LOST_BEATS => {
+                            *lease = None;
+                            if paused {
+                                self.signal(&job.id, libc::SIGCONT);
+                                paused = false;
+                                self.set_wait(&job.id, false);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        // No longer signalled before it is reaped: once reaped, its pid may be another process's.
+        if let Some(r) = self.running.lock().unwrap().as_mut().filter(|r| r.job == job.id) {
+            r.pid = None;
+        }
+        let status = child.wait().await;
+        let said = err_task.await.unwrap_or_default();
+        match status {
+            Ok(s) if s.success() => Ran::Done,
+            _ if requeued && !self.cancelled(&job.id) => Ran::Requeued,
+            _ => Ran::Failed(said),
         }
     }
 
@@ -534,7 +687,7 @@ impl Clips {
         let id = new_id();
         let name = if name.is_empty() { format!("{} {}", rec.config().name, id) } else { name };
         self.recorders.pin(Pin { id: id.clone(), recorder: req.recorder.clone(), run: req.run.clone(), from: req.t - 1.0 });
-        let job = Job { id, name, recorder: req.recorder.clone(), state: JobState::Queued, progress: 0.0, message: String::new(), clip: None, req, by: by.to_string(), by_id: by_id.to_string(), ended: None };
+        let job = Job { id, name, recorder: req.recorder.clone(), state: JobState::Queued, progress: 0.0, message: String::new(), clip: None, gpu_wait: false, req, by: by.to_string(), by_id: by_id.to_string(), ended: None };
         self.jobs.lock().unwrap().push(job.clone());
         self.jobs_changed();
         self.wake.notify_one();
@@ -586,147 +739,166 @@ impl Clips {
         let dur = job.req.frames as f64 / fps;
         let input = format!("concat:{}", segs.iter().map(|p| p.to_string_lossy()).collect::<Vec<_>>().join("|"));
         let burn = kind == Kind::Video && job.req.subtitles && !media.subtitles.is_empty();
-        let mut args: Vec<String> = vec!["-hide_banner".into(), "-nostdin".into(), "-v".into(), "error".into(), "-progress".into(), "pipe:1".into(), "-copyts".into()];
-        // Teletext: its subtitle pages only, drawn as pictures.
-        if burn && media.subtitles[0] == "dvb_teletext" {
-            args.extend(["-txt_format", "bitmap", "-txt_page", "subtitle"].map(String::from));
-        }
-        args.extend(["-i".into(), input]);
-        let sound = format!("{},atrim=start={start:.6}:end={:.6},asetpts=PTS-STARTPTS{level}", crate::recorder::AUDIO_SYNC, start + dur);
-        // The picture made smaller, deinterlaced (web, light), or kept as it is.
-        let fit = |h: u32| format!("{}scale=-2:'min({h},ih)',format=yuv420p", if media.interlaced { "yadif," } else { "" });
-        match (kind, fmt) {
-            // The recording as it is, from the key picture before IN: no encoding (its own times).
-            (Kind::Video, "copy") => {
-                let from = (job.req.t - seg_t0 - 0.5 / fps).max(0.0);
-                args = ["-hide_banner", "-nostdin", "-v", "error", "-progress", "pipe:1"].map(String::from).to_vec();
-                args.extend(["-ss".into(), format!("{from:.6}"), "-i".into(), format!("concat:{}", segs.iter().map(|p| p.to_string_lossy()).collect::<Vec<_>>().join("|"))]);
-                args.extend(["-t".into(), format!("{dur:.6}")]);
-                args.extend(["-map".into(), "0:v:0".into(), "-map".into(), format!("{audio_map}?"), "-map".into(), "0:s?".into(), "-c".into(), "copy".into()]);
-                // A level asked: the sound made again (the picture stays as it is).
-                if !level.is_empty() {
-                    args.extend(["-af".into(), level.trim_start_matches(',').to_string(), "-c:a".into(), "aac".into(), "-b:a".into(), "256k".into()]);
-                }
-                args.extend(["-muxdelay", "0", "-f", "mpegts", "-y"].map(String::from));
+        // H.264 (master, web, light): by the NVIDIA card when there is one (NVENC), else x264.
+        // The master keeps the fields; web and light are deinterlaced.
+        let gpu_able = kind == Kind::Video && matches!(fmt, "master" | "web" | "light");
+        let fields = media.interlaced && fmt == "master";
+        let build = |card: Card| -> Vec<String> {
+            let gpu = card != Card::Cpu;
+            // On the card, its warnings too: NVENC says why it refuses (interlaced) as a warning.
+            let mut args: Vec<String> = vec!["-hide_banner".into(), "-nostdin".into(), "-v".into(), if gpu { "warning" } else { "error" }.into(), "-progress".into(), "pipe:1".into(), "-copyts".into()];
+            // Teletext: its subtitle pages only, drawn as pictures.
+            if burn && media.subtitles[0] == "dvb_teletext" {
+                args.extend(["-txt_format", "bitmap", "-txt_page", "subtitle"].map(String::from));
             }
-            (Kind::Video, _) => {
-                let scale = match fmt {
-                    "web" => format!(",{}", fit(1080)),
-                    "light" => format!(",{}", fit(720)),
-                    _ => String::new(),
-                };
-                if burn {
-                    // The subtitles over the picture, on the source's timeline, then cut.
-                    let (w, h) = (media.width.max(2), media.height.max(2));
-                    args.extend(["-filter_complex".into(), format!("[0:s:0]scale={w}:{h}[s];[0:v:0][s]overlay=eof_action=pass,trim=start={start:.6},setpts=PTS-STARTPTS{scale}[v]"), "-map".into(), "[v]".into(), "-map".into(), format!("{audio_map}?")]);
-                } else {
-                    args.extend(["-map".into(), "0:v:0".into(), "-map".into(), format!("{audio_map}?")]);
-                    args.extend(["-vf".into(), format!("trim=start={start:.6},setpts=PTS-STARTPTS{scale}")]);
+            if let Card::Nvenc(index) = card {
+                args.extend(hw_decode_args(index));
+            }
+            args.extend(["-i".into(), input.clone()]);
+            let sound = format!("{},atrim=start={start:.6}:end={:.6},asetpts=PTS-STARTPTS{level}", crate::recorder::AUDIO_SYNC, start + dur);
+            // The picture made smaller, deinterlaced (web, light), or kept as it is.
+            let fit = |h: u32| format!("{}scale=-2:'min({h},ih)',format=yuv420p", if media.interlaced { "yadif," } else { "" });
+            match (kind, fmt) {
+                // The recording as it is, from the key picture before IN: no encoding (its own times).
+                (Kind::Video, "copy") => {
+                    let from = (job.req.t - seg_t0 - 0.5 / fps).max(0.0);
+                    args = ["-hide_banner", "-nostdin", "-v", "error", "-progress", "pipe:1"].map(String::from).to_vec();
+                    args.extend(["-ss".into(), format!("{from:.6}"), "-i".into(), input.clone()]);
+                    args.extend(["-t".into(), format!("{dur:.6}")]);
+                    args.extend(["-map".into(), "0:v:0".into(), "-map".into(), format!("{audio_map}?"), "-map".into(), "0:s?".into(), "-c".into(), "copy".into()]);
+                    // A level asked: the sound made again (the picture stays as it is).
+                    if !level.is_empty() {
+                        args.extend(["-af".into(), level.trim_start_matches(',').to_string(), "-c:a".into(), "aac".into(), "-b:a".into(), "256k".into()]);
+                    }
+                    args.extend(["-muxdelay", "0", "-f", "mpegts", "-y"].map(String::from));
                 }
-                args.extend(["-af".into(), sound]);
-                args.extend(["-frames:v".into(), job.req.frames.to_string()]);
-                match fmt {
-                    "web" => args.extend(["-c:v", "libx264", "-preset", "fast", "-b:v", "6000k", "-maxrate", "6000k", "-bufsize", "12000k", "-profile:v", "high", "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart"].map(String::from)),
-                    "light" => args.extend(["-c:v", "libx264", "-preset", "fast", "-b:v", "2500k", "-maxrate", "2500k", "-bufsize", "5000k", "-profile:v", "high", "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart"].map(String::from)),
-                    // For editing: ProRes 422, the sound as it is (PCM).
-                    "prores" => {
+                (Kind::Video, _) => {
+                    let scale = match fmt {
+                        "web" => format!(",{}", fit(1080)),
+                        "light" => format!(",{}", fit(720)),
+                        _ => String::new(),
+                    };
+                    if burn {
+                        // The subtitles over the picture, on the source's timeline, then cut.
+                        let (w, h) = (media.width.max(2), media.height.max(2));
+                        args.extend(["-filter_complex".into(), format!("[0:s:0]scale={w}:{h}[s];[0:v:0][s]overlay=eof_action=pass,trim=start={start:.6},setpts=PTS-STARTPTS{scale}[v]"), "-map".into(), "[v]".into(), "-map".into(), format!("{audio_map}?")]);
+                    } else {
+                        args.extend(["-map".into(), "0:v:0".into(), "-map".into(), format!("{audio_map}?")]);
+                        args.extend(["-vf".into(), format!("trim=start={start:.6},setpts=PTS-STARTPTS{scale}")]);
+                    }
+                    args.extend(["-af".into(), sound]);
+                    args.extend(["-frames:v".into(), job.req.frames.to_string()]);
+                    if fmt == "prores" {
+                        // For editing: ProRes 422 (on the processors), the sound as it is (PCM).
                         args.extend(["-c:v", "prores_ks", "-profile:v", "2", "-pix_fmt", "yuv422p10le"].map(String::from));
                         if media.interlaced {
                             args.extend(["-flags", "+ildct+ilme"].map(String::from));
                         }
                         args.extend(["-c:a", "pcm_s16le"].map(String::from));
+                    } else {
+                        args.extend(h264_args(fmt, card, fields));
                     }
-                    _ => {
-                        args.extend(["-c:v", "libx264", "-preset", "fast", "-crf", "16", "-profile:v", "high", "-pix_fmt", "yuv420p"].map(String::from));
-                        if media.interlaced {
-                            args.extend(["-flags", "+ildct+ilme"].map(String::from));
-                        }
-                        args.extend(["-c:a", "aac", "-b:a", "256k", "-movflags", "+faststart"].map(String::from));
-                    }
+                    args.push("-y".into());
                 }
-                args.push("-y".into());
-            }
-            // The track heard (else the first), in MP3.
-            (Kind::Audio, "mp3") => {
-                args.extend(["-map".into(), format!("0:a:{}", track.unwrap_or(0)), "-vn".into(), "-af".into()]);
-                args.push(sound);
-                args.extend(["-c:a", "libmp3lame", "-b:a", "192k", "-y"].map(String::from));
-            }
-            // The track heard; else every track, side by side in one WAV (a WAV holds one stream).
-            (Kind::Audio, "wav") => {
-                let n = media.audio_tracks.max(1) as usize;
-                if let Some(t) = track {
-                    args.extend(["-map".into(), format!("0:a:{t}"), "-af".into(), sound]);
-                } else if n > 1 {
-                    let mut g: Vec<String> = (0..n).map(|k| format!("[0:a:{k}]{sound}[a{k}]")).collect();
-                    g.push(format!("{}amerge=inputs={n}[a]", (0..n).map(|k| format!("[a{k}]")).collect::<String>()));
-                    args.extend(["-filter_complex".into(), g.join(";"), "-map".into(), "[a]".into()]);
-                } else {
-                    args.extend(["-map", "0:a:0", "-af"].map(String::from));
+                // The track heard (else the first), in MP3.
+                (Kind::Audio, "mp3") => {
+                    args.extend(["-map".into(), format!("0:a:{}", track.unwrap_or(0)), "-vn".into(), "-af".into()]);
                     args.push(sound);
+                    args.extend(["-c:a", "libmp3lame", "-b:a", "192k", "-y"].map(String::from));
                 }
-                args.extend(["-vn", "-c:a", "pcm_s16le", "-y"].map(String::from));
-            }
-            // The track heard (else every track), as recorded.
-            (Kind::Audio, _) => {
-                args.extend(["-map".into(), audio_map.clone(), "-vn".into(), "-af".into()]);
-                args.push(sound);
-                args.extend(["-c:a", "aac", "-b:a", "256k", "-movflags", "+faststart", "-y"].map(String::from));
-            }
-            // The picture under the playhead, whole (an interlaced one deinterlaced).
-            (Kind::Image, _) => {
-                args.extend(["-map", "0:v:0", "-an", "-vf"].map(String::from));
-                args.push(format!("trim=start={start:.6},setpts=PTS-STARTPTS{}", if media.interlaced { ",yadif" } else { "" }));
-                args.extend(["-frames:v", "1"].map(String::from));
-                if fmt == "jpg" {
-                    args.extend(["-q:v", "2"].map(String::from));
+                // The track heard; else every track, side by side in one WAV (a WAV holds one stream).
+                (Kind::Audio, "wav") => {
+                    let n = media.audio_tracks.max(1) as usize;
+                    if let Some(t) = track {
+                        args.extend(["-map".into(), format!("0:a:{t}"), "-af".into(), sound]);
+                    } else if n > 1 {
+                        let mut g: Vec<String> = (0..n).map(|k| format!("[0:a:{k}]{sound}[a{k}]")).collect();
+                        g.push(format!("{}amerge=inputs={n}[a]", (0..n).map(|k| format!("[a{k}]")).collect::<String>()));
+                        args.extend(["-filter_complex".into(), g.join(";"), "-map".into(), "[a]".into()]);
+                    } else {
+                        args.extend(["-map", "0:a:0", "-af"].map(String::from));
+                        args.push(sound);
+                    }
+                    args.extend(["-vn", "-c:a", "pcm_s16le", "-y"].map(String::from));
                 }
-                args.extend(["-update", "1", "-y"].map(String::from));
-            }
-        }
-        // Half the cores at most, at the lowest priority: the recordings never wait for a clip
-        // (a starved receiver loses packets: the picture breaks up).
-        let half = (crate::perf::machine().cores / 2).max(1).to_string();
-        args.extend(["-threads".to_string(), half.clone(), "-filter_threads".to_string(), half]);
-        args.push(part.to_string_lossy().into_owned());
-        let mut cmd = tokio::process::Command::new(&self.recorders.ffmpeg);
-        cmd.args(&args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
-        crate::recorder::lower_priority(&mut cmd, 19);
-        let mut child = cmd.spawn().map_err(|e| format!("cannot start ffmpeg: {e}"))?;
-        crate::procs::tag(child.id(), format!("clip:{}", job.id), "Clip encoding");
-        *self.running.lock().unwrap() = child.id().map(|p| (job.id.clone(), job.req.recorder.clone(), p));
-        let mut lines = tokio::io::BufReader::new(child.stdout.take().unwrap()).lines();
-        let stderr = child.stderr.take().unwrap();
-        let err_task = tokio::spawn(async move {
-            let mut s = String::new();
-            let mut lines = tokio::io::BufReader::new(stderr).lines();
-            while let Ok(Some(l)) = lines.next_line().await {
-                s = l;
-            }
-            s
-        });
-        let mut last = Instant::now();
-        while let Ok(Some(l)) = lines.next_line().await {
-            // How far it is: the time written (a sound alone has no frames).
-            if let Some(us) = l.strip_prefix("out_time_us=").and_then(|f| f.trim().parse::<f64>().ok()) {
-                if last.elapsed() > Duration::from_millis(400) && dur > 0.0 {
-                    last = Instant::now();
-                    let p = (us / 1e6 / dur).clamp(0.0, 0.99);
-                    self.set_job(&job.id, |j| j.progress = p);
+                // The track heard (else every track), as recorded.
+                (Kind::Audio, _) => {
+                    args.extend(["-map".into(), audio_map.clone(), "-vn".into(), "-af".into()]);
+                    args.push(sound);
+                    args.extend(["-c:a", "aac", "-b:a", "256k", "-movflags", "+faststart", "-y"].map(String::from));
+                }
+                // The picture under the playhead, whole (an interlaced one deinterlaced).
+                (Kind::Image, _) => {
+                    args.extend(["-map", "0:v:0", "-an", "-vf"].map(String::from));
+                    args.push(format!("trim=start={start:.6},setpts=PTS-STARTPTS{}", if media.interlaced { ",yadif" } else { "" }));
+                    args.extend(["-frames:v", "1"].map(String::from));
+                    if fmt == "jpg" {
+                        args.extend(["-q:v", "2"].map(String::from));
+                    }
+                    args.extend(["-update", "1", "-y"].map(String::from));
                 }
             }
-        }
-        // No longer cancellable before it is reaped: once reaped, its pid may be another process's.
-        *self.running.lock().unwrap() = None;
-        let status = child.wait().await;
-        let err = err_task.await.unwrap_or_default();
-        match status {
-            Ok(s) if s.success() => {}
-            Ok(_) | Err(_) => {
-                let _ = tokio::fs::remove_file(&part).await;
-                return Err(if err.is_empty() { "cancelled".into() } else { err });
+            // Half the cores at most, at the lowest priority: the recordings never wait for a clip
+            // (a starved receiver loses packets: the picture breaks up).
+            let half = (crate::perf::machine().cores / 2).max(1).to_string();
+            args.extend(["-threads".to_string(), half.clone(), "-filter_threads".to_string(), half]);
+            args.push(part.to_string_lossy().into_owned());
+            args
+        };
+        // Not live: the card is asked for in the Core's queue, and used when the live leaves it room.
+        let mut lease: Option<gpu::Lease> = None;
+        let mut card = Card::Cpu;
+        if gpu_able && tokio::task::spawn_blocking(move || crate::core::nvenc(fields)).await.unwrap_or(false) {
+            let name = format!("Extraction « {} »", job.name);
+            let task = format!("{} → H.264 {fmt}", media.codec);
+            let format = format!("{}{}{}", media.height, if media.interlaced { "i" } else { "p" }, (fps * 100.0).round() / 100.0);
+            match tokio::task::spawn_blocking(move || gpu::Lease::ask(&name, &task, "h264", &format)).await.unwrap_or_else(|e| Err(e.to_string())) {
+                Ok((l, order)) => {
+                    lease = Some(l);
+                    card = self.gpu_turn(job, &mut lease, Some(order)).await?;
+                }
+                // No queue (an older Core): the card as the recordings use it.
+                Err(e) => {
+                    tracing::debug!("GPU queue: {e}: NVENC without it");
+                    card = Card::Nvenc(None);
+                }
             }
         }
+        loop {
+            match self.run(job, build(card), dur, &mut lease).await {
+                Ran::Done => break,
+                // The card no longer takes it: again from the start, when one is given.
+                Ran::Requeued => {
+                    let _ = tokio::fs::remove_file(&part).await;
+                    self.set_job(&job.id, |j| j.progress = 0.0);
+                    card = self.gpu_turn(job, &mut lease, Some(gpu::Order::Queued)).await?;
+                }
+                Ran::Failed(said) => {
+                    let _ = tokio::fs::remove_file(&part).await;
+                    if card == Card::Cpu || self.cancelled(&job.id) {
+                        return Err(said.last().cloned().filter(|_| !self.cancelled(&job.id)).unwrap_or_else(|| "cancelled".into()));
+                    }
+                    // NVENC (or the card's decoding) refused: once more on the processors; the
+                    // next clips too, as the recordings (or only the interlaced ones).
+                    for l in &said {
+                        let low = l.to_ascii_lowercase();
+                        if ["hwaccel", "device creation", "hardware device", "hwdevice"].iter().any(|w| low.contains(w)) {
+                            HWDEC_FAILED.store(true, std::sync::atomic::Ordering::Relaxed);
+                        } else {
+                            crate::core::nvenc_said(l, fields);
+                        }
+                    }
+                    tracing::warn!("clip {}: the GPU failed ({}): made again on the processors", job.name, said.last().map(String::as_str).unwrap_or(""));
+                    lease = None;
+                    card = Card::Cpu;
+                    self.set_job(&job.id, |j| {
+                        j.progress = 0.0;
+                        j.gpu_wait = false;
+                    });
+                }
+            }
+        }
+        drop(lease);
         tokio::fs::rename(&part, &out).await.map_err(|e| e.to_string())?;
         let size = tokio::fs::metadata(&out).await.map(|m| m.len()).unwrap_or(0);
         // A still from the middle for the list.
@@ -782,6 +954,100 @@ impl Clips {
     }
 }
 
+/// The job being cut: its id, its recorder, FFmpeg's pid (none while it waits for a GPU, or once
+/// reaped), and whether it was cancelled.
+struct Running {
+    job: String,
+    recorder: String,
+    pid: Option<u32>,
+    cancelled: bool,
+}
+
+/// How an FFmpeg of a job ended: made, to make again (the Core took the card back), or failed (its
+/// last lines).
+enum Ran {
+    Done,
+    Requeued,
+    Failed(Vec<String>),
+}
+
+/// The Core's lease beat, and how many lost in a row before going on without it (its expiry).
+const BEAT: Duration = Duration::from_secs(2);
+const LOST_BEATS: u32 = 8;
+
+/// The card's decoding refused (`-hwaccel cuda`): the pictures decoded by the processors.
+static HWDEC_FAILED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// A beat of the lease (blocking, aside): what the Core says (`None`: nothing sure, or no lease).
+async fn beat(lease: &mut Option<gpu::Lease>, progress: Option<f64>, pid: Option<u32>) -> Option<gpu::Order> {
+    let mut l = lease.take()?;
+    let (l, order) = tokio::task::spawn_blocking(move || {
+        let o = l.beat(progress, pid);
+        (l, o)
+    })
+    .await
+    .ok()?;
+    *lease = Some(l);
+    order
+}
+
+/// The pictures decoded by the NVIDIA card too (back in memory for the filters), unless it
+/// refused once; FFmpeg decodes on the processors what the card cannot.
+fn hw_decode_args(index: Option<u32>) -> Vec<String> {
+    if HWDEC_FAILED.load(std::sync::atomic::Ordering::Relaxed) {
+        return Vec::new();
+    }
+    let mut a = crate::util::strs(&["-hwaccel", "cuda"]);
+    if let Some(i) = index {
+        a.extend(["-hwaccel_device".into(), i.to_string()]);
+    }
+    a
+}
+
+/// The picture of an H.264 clip (`master`, `web`, `light`) and its sound: x264, or NVENC on the
+/// card given at the same rates (web, light) or about the same quality (master: x264's CRF 16).
+/// `fields`: the master of an interlaced source keeps them.
+fn h264_args(fmt: &str, card: Card, fields: bool) -> Vec<String> {
+    let s = crate::util::strs;
+    let rate = |k: u32| s(&["-b:v", &format!("{k}k"), "-maxrate", &format!("{k}k"), "-bufsize", &format!("{}k", 2 * k)]);
+    let mut a = Vec::new();
+    match card {
+        Card::Cpu => {
+            a.extend(s(&["-c:v", "libx264", "-preset", "fast"]));
+            match fmt {
+                "web" => a.extend(rate(6000)),
+                "light" => a.extend(rate(2500)),
+                _ => a.extend(s(&["-crf", "16"])),
+            }
+        }
+        Card::Nvenc(index) => {
+            a.extend(s(&["-c:v", "h264_nvenc", "-preset", "p5", "-tune", "hq", "-spatial-aq", "1"]));
+            if let Some(i) = index {
+                a.extend(["-gpu".into(), i.to_string()]);
+            }
+            match fmt {
+                "web" => a.extend([s(&["-rc", "vbr"]), rate(6000)].concat()),
+                "light" => a.extend([s(&["-rc", "vbr"]), rate(2500)].concat()),
+                _ => a.extend(s(&["-rc", "vbr", "-cq", "17", "-b:v", "0"])),
+            }
+        }
+    }
+    a.extend(s(&["-profile:v", "high"]));
+    match fmt {
+        "web" => a.extend(s(&["-c:a", "aac", "-b:a", "160k"])),
+        "light" => a.extend(s(&["-c:a", "aac", "-b:a", "128k"])),
+        _ => {
+            a.extend(s(&["-pix_fmt", "yuv420p"]));
+            if fields {
+                a.extend(s(&["-flags", "+ildct+ilme"]));
+            }
+            a.extend(s(&["-c:a", "aac", "-b:a", "256k"]));
+        }
+    }
+    a.extend(s(&["-movflags", "+faststart"]));
+    a
+}
+
 async fn worker(c: Arc<Clips>) {
     loop {
         // Finished jobs leave the list after a minute.
@@ -799,8 +1065,10 @@ async fn worker(c: Arc<Clips>) {
             tokio::select! { _ = c.wake.notified() => {}, _ = tokio::time::sleep(Duration::from_secs(10)) => {} }
             continue;
         };
+        *c.running.lock().unwrap() = Some(Running { job: job.id.clone(), recorder: job.req.recorder.clone(), pid: None, cancelled: false });
         c.set_job(&job.id, |j| j.state = JobState::Running);
         let result = c.cut(&job).await;
+        *c.running.lock().unwrap() = None;
         c.recorders.unpin(&job.id);
         match result {
             Ok(clip) => {
@@ -812,6 +1080,7 @@ async fn worker(c: Arc<Clips>) {
                     f(&clip, &job.req.send_to, &job.by_id);
                 }
                 c.set_job(&job.id, |j| {
+                    j.gpu_wait = false;
                     j.state = JobState::Done;
                     j.progress = 1.0;
                     j.clip = Some(id);
@@ -822,6 +1091,7 @@ async fn worker(c: Arc<Clips>) {
             Err(e) => {
                 tracing::warn!("clip {}: {e}", job.name);
                 c.set_job(&job.id, |j| {
+                    j.gpu_wait = false;
                     j.state = JobState::Error;
                     j.message = e;
                     j.ended = Some(Instant::now());
@@ -1158,6 +1428,20 @@ mod tests {
         assert_eq!(code(verdict(&c, &bob_r, "view")), None);
         assert_eq!(code(verdict(&c, &bob_r, "delete")), Some(StatusCode::FORBIDDEN));
         assert_eq!(code(verdict(&old, &bob_r, "view")), Some(StatusCode::NOT_FOUND));
+    }
+
+    #[test]
+    fn h264_on_the_card_or_the_processors() {
+        let j = |a: Vec<String>| a.join(" ");
+        // As before on the processors.
+        assert_eq!(j(h264_args("web", Card::Cpu, false)), "-c:v libx264 -preset fast -b:v 6000k -maxrate 6000k -bufsize 12000k -profile:v high -c:a aac -b:a 160k -movflags +faststart");
+        assert_eq!(j(h264_args("master", Card::Cpu, true)), "-c:v libx264 -preset fast -crf 16 -profile:v high -pix_fmt yuv420p -flags +ildct+ilme -c:a aac -b:a 256k -movflags +faststart");
+        // The same rates on the card given.
+        let n = j(h264_args("light", Card::Nvenc(Some(1)), false));
+        assert!(n.starts_with("-c:v h264_nvenc -preset p5 -tune hq -spatial-aq 1 -gpu 1 -rc vbr -b:v 2500k -maxrate 2500k -bufsize 5000k") && !n.contains("libx264"), "{n}");
+        let n = j(h264_args("master", Card::Nvenc(None), true));
+        assert!(n.contains("-rc vbr -cq 17 -b:v 0") && n.contains("+ildct+ilme") && !n.contains("-gpu"), "{n}");
+        assert_eq!(hw_decode_args(Some(0)), ["-hwaccel", "cuda", "-hwaccel_device", "0"]);
     }
 
     #[test]

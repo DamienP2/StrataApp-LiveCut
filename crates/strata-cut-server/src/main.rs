@@ -18,6 +18,7 @@ mod clips;
 mod config;
 mod core;
 mod engine;
+mod gpu;
 mod groups;
 mod guard;
 mod health;
