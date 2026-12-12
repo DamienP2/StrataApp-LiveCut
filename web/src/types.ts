@@ -159,6 +159,16 @@ export interface Job {
   clip: string | null;
   /** Waiting for the GPU (the Core's queue). */
   gpuWait?: boolean;
+  /** Asked by this account (else another's it would see once made). */
+  mine?: boolean;
+  /** The clip to be: its kind, source, first frame (ms, server time), frames and rate. */
+  kind?: 'video' | 'audio' | 'image';
+  recorderName?: string;
+  start?: number;
+  frames?: number;
+  fpsNum?: number;
+  fpsDen?: number;
+  createdAt?: number;
 }
 
 export interface Clip {

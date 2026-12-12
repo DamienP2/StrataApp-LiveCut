@@ -641,7 +641,7 @@ function Editor({ rec }: { rec: Recorder }) {
 
   const now = serverNow();
   const ago = pos ? now - pos.wall : 0;
-  const myJobs = jobs;
+  const myJobs = useMemo(() => jobs.filter((j) => j.mine || can.admin(user)), [jobs, user]);
   // A web page: browsed, reframed and piloted at the live only (the past is not played again).
   const page = usePageTools(rec.id, rec.protocol === 'page', can.extract(user) && recording && live && ago < 30_000);
 

@@ -114,7 +114,7 @@ function Shell({ route }: { route: Route }) {
   // Its rights changed (Système › Accès › Rôles): its account asked again.
   useChanged('roles', () => void api<AuthState>('GET', '/api/auth/state').then((a) => useApp.setState({ auth: a }), () => {}));
   // The extractions under way, on the Clips tab (seen from every page).
-  const extracting = useApp((s) => s.jobs.filter((j) => j.state === 'queued' || j.state === 'running').length);
+  const extracting = useApp((s) => s.jobs.filter((j) => (j.state === 'queued' || j.state === 'running') && (j.mine || can.admin(s.auth?.user))).length);
 
   // A page this user may not open goes back home.
   useEffect(() => {

@@ -67,6 +67,9 @@ export const business: Record<string, string> = {
   'too many clips are waiting: wait for some to be ready': 'Trop d’extraits en attente : attendez que certains soient prêts.',
   'you have too many clips waiting: wait for some to be ready': 'Vous avez trop d’extraits en attente : attendez que certains soient prêts.',
   'only the one who asked for this clip can cancel it': 'Seul l’auteur de cet extrait peut l’annuler.',
+  'only the one who asked for this clip can try it again': 'Seul l’auteur de cet extrait peut le relancer.',
+  'this extraction did not fail': 'Cette extraction n’a pas échoué.',
+  'job|Retry': 'Réessayer',
   'the disk of the clips is full': 'Le disque des extraits est plein.',
 
   Free: 'Libre',
