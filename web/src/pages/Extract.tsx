@@ -1059,7 +1059,7 @@ function ExtractButton({ jobs, recId, canCut, onCut, kind }: { jobs: Job[]; recI
             <span className="sc-xring" style={{ ['--p' as string]: `${running ? pct : 0}%` }}>
               <Scissors size={11} />
             </span>
-            <span className="sc-xpct">{running ? `${pct} %` : t('Waiting')}</span>
+            <span className="sc-xpct">{running && !running.gpuWait ? `${pct} %` : t('Waiting')}</span>
             {waiting > (running ? 0 : 1) && <span className="sc-xwait">+{running ? waiting : waiting - 1}</span>}
           </>
         ) : (
@@ -1077,9 +1077,15 @@ function ExtractButton({ jobs, recId, canCut, onCut, kind }: { jobs: Job[]; recI
               <strong title={j.name}>{j.name}</strong>
               {j.state === 'running' && (
                 <>
-                  <span className="sc-xrow-r mono">
-                    {Math.round(j.progress * 100)} %{left(j) && ` · ${left(j)}`}
-                  </span>
+                  {j.gpuWait ? (
+                    <span className="sc-xrow-r muted" data-tip="GPU">
+                      {t('Waiting')}
+                    </span>
+                  ) : (
+                    <span className="sc-xrow-r mono">
+                      {Math.round(j.progress * 100)} %{left(j) && ` · ${left(j)}`}
+                    </span>
+                  )}
                   <button className="icon-btn ghost" data-tip={t('Cancel')} onClick={() => void remove(j)}>
                     <X size={14} />
                   </button>

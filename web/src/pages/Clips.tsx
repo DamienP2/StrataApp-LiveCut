@@ -454,7 +454,7 @@ export function Clips() {
                             ) : (
                               <img src={`/api/clips/${c.id}/thumb.jpg`} alt="" loading="lazy" onError={(e) => (e.currentTarget.style.visibility = 'hidden')} />
                             )}
-                            <span className={`cl-badge ${st.cls}`}>{st.text}</span>
+                            {st.cls !== 'ok' && <span className={`cl-badge ${st.cls}`}>{st.text}</span>}
                             <span className="cl-dur mono">{c.kind === 'image' ? t('Image') : duration(c.frames, fps)}</span>
                             {choosing && (
                               <span className="cl-mark" aria-hidden="true">

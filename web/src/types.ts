@@ -157,6 +157,8 @@ export interface Job {
   progress: number;
   message: string;
   clip: string | null;
+  /** Waiting for the GPU (the Core's queue). */
+  gpuWait?: boolean;
 }
 
 export interface Clip {

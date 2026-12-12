@@ -111,7 +111,7 @@ export function ClearLoops({ recorders, one, onClose }: { recorders: Recorder[];
               return (
                 <button key={r.id} type="button" role={mode === 'one' ? 'radio' : 'checkbox'} aria-checked={on} className={`cl-row ${on ? 'on' : ''}`} onClick={() => toggle(r.id)}>
                   <span className={`cl-cb ${mode === 'one' ? 'radio' : ''}`}>{on && <Check size={12} strokeWidth={3} />}</span>
-                  <img className="cl-pic" src={`/api/recorders/${r.id}/thumb.jpg`} alt="" onError={(e) => (e.currentTarget.style.visibility = 'hidden')} />
+                  <img className="cl-rowpic" src={`/api/recorders/${r.id}/thumb.jpg`} alt="" onError={(e) => (e.currentTarget.style.visibility = 'hidden')} />
                   <span className="cl-name">{r.name}</span>
                   <span>
                     {rec ? (
