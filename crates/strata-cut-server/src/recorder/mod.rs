@@ -761,13 +761,49 @@ const PROXY_MBPS: f64 = 1.5;
 pub const PREROLL_MS: i64 = 60_000;
 
 /// Bitrate assumed for a source never measured yet, Mb/s.
-const DEFAULT_MBPS: f64 = 8.0;
+pub const DEFAULT_MBPS: f64 = 8.0;
 
-/// Bytes a full loop takes (proxies and 5 % included): at the bitrate measured,
-/// else the one given in the settings (former versions), else 8 Mb/s.
-pub fn loop_need(cfg: &RecorderConfig, measured_bps: u64) -> Option<u64> {
-    let mbps = if measured_bps > 0 { measured_bps as f64 / 1e6 } else if cfg.bitrate > 0.0 { cfg.bitrate } else { DEFAULT_MBPS };
-    Some(((mbps + PROXY_MBPS) * 1e6 / 8.0 * 3600.0 * cfg.loop_hours as f64 * 1.05) as u64)
+/// What the Core says of a recorder's source.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Reach {
+    /// The Core no longer offers it (turned off or removed there): it cannot record.
+    pub gone: bool,
+    /// The Core gives it as it receives it (its relay): recorded as is, at the source's own
+    /// bitrate, not at the one of the settings.
+    pub relayed: bool,
+    /// The bitrate the Core measured of it lately, Mb/s (0: not known).
+    pub core_mbps: f64,
+}
+
+/// The bitrate a recorder's loop is reckoned at, Mb/s: the one measured while it records; else,
+/// for a source the Core gives as it receives it, the Core's measure of it (the settings' bitrate,
+/// 25 Mb/s put by default, is not what is recorded), else 8 Mb/s; else the settings' (what is
+/// encoded here, chosen), else 8 Mb/s.
+pub fn loop_mbps(cfg: &RecorderConfig, measured_bps: u64, reach: Reach) -> f64 {
+    if measured_bps > 0 {
+        return measured_bps as f64 / 1e6;
+    }
+    if cfg.protocol == Protocol::Core && reach.relayed {
+        return if reach.core_mbps > 0.0 { reach.core_mbps } else { DEFAULT_MBPS };
+    }
+    if cfg.bitrate > 0.0 {
+        cfg.bitrate
+    } else {
+        DEFAULT_MBPS
+    }
+}
+
+/// Bytes a loop of `hours` takes at `mbps`: the browser proxies and 5 % included (the interface
+/// counts the same way).
+pub fn loop_bytes(mbps: f64, hours: u32) -> u64 {
+    ((mbps + PROXY_MBPS) * 1e6 / 8.0 * 3600.0 * hours as f64 * 1.05) as u64
+}
+
+/// The recorder reserves its full loop: it records all the time, or has slots programmed, and its
+/// source can be recorded. A source the Core no longer offers reserves nothing (back, it reserves
+/// again); one only without signal for now keeps its reserve (it records again as the signal comes).
+pub fn reserves(cfg: &RecorderConfig, slots: bool, reach: Reach) -> bool {
+    cfg.protocol != Protocol::Pattern && !reach.gone && (cfg.enabled || (!cfg.slots_off && slots))
 }
 
 /// The two paths are on the same disk.
@@ -840,6 +876,9 @@ pub struct Manager {
     /// The sources of the Core turned off there (or gone): kept here (their settings, their
     /// clips) but shown nowhere until they come back.
     gone: Mutex<std::collections::HashSet<String>>,
+    /// The sources the Core offers, by key: whether it gives each as it receives it (its relay).
+    /// None until it first answered.
+    core_keys: Mutex<Option<std::collections::HashMap<String, bool>>>,
     pub pins: Mutex<Vec<Pin>>,
     pub ffmpeg: String,
     /// Limits the frame grabs running at once.
@@ -888,6 +927,7 @@ impl Manager {
             events,
             recs: Mutex::new(Vec::new()),
             gone: Mutex::new(Default::default()),
+            core_keys: Mutex::new(None),
             pins: Mutex::new(Vec::new()),
             ffmpeg: ffmpeg_path(),
             grabs: tokio::sync::Semaphore::new(4),
@@ -1293,10 +1333,27 @@ impl Manager {
 
     /// Bytes reserved by the recorders that record (their full loops).
     pub fn reserved(&self) -> u64 {
-        self.recs().iter().filter_map(|r| {
-            let c = r.config();
-            self.counts(&c).then(|| self.need_of(&c, r.status.lock().unwrap().measured)).flatten()
-        }).sum()
+        self.recs()
+            .iter()
+            .filter_map(|r| {
+                let c = r.config();
+                self.counts(&c).then(|| self.need_of(&c, r.status.lock().unwrap().measured))
+            })
+            .sum()
+    }
+
+    /// What the Core says of a recorder's source (nothing for the other kinds).
+    pub fn reach(&self, c: &RecorderConfig) -> Reach {
+        if c.protocol != Protocol::Core {
+            return Reach::default();
+        }
+        let key = c.url.trim();
+        let (gone, relayed) = match &*self.core_keys.lock().unwrap() {
+            Some(k) => (!k.contains_key(key), k.get(key).copied().unwrap_or(false)),
+            // The Core not heard yet: every source counts; its network streams are relayed.
+            None => (false, key.starts_with("stream-in/")),
+        };
+        Reach { gone, relayed, core_mbps: crate::core::core().known_mbps(key).unwrap_or(0.0) }
     }
 
     pub fn tz(&self) -> jiff::tz::TimeZone {
@@ -1304,14 +1361,19 @@ impl Manager {
     }
 
     /// Bytes a recorder keeps when full: its loop (what its slots record lives in it too).
-    pub fn need_of(&self, c: &RecorderConfig, measured: u64) -> Option<u64> {
-        loop_need(c, measured)
+    pub fn need_of(&self, c: &RecorderConfig, measured: u64) -> u64 {
+        loop_bytes(self.mbps_of(c, measured), c.loop_hours)
+    }
+
+    /// The bitrate its loop is reckoned at, Mb/s (see `loop_mbps`).
+    pub fn mbps_of(&self, c: &RecorderConfig, measured: u64) -> f64 {
+        loop_mbps(c, measured, self.reach(c))
     }
 
     /// The recorder takes space: it records all the time, or it has slots programmed (a source
-    /// never recorded takes none, whatever its slots).
+    /// never recorded takes none, whatever its slots), and its source is there (see `reserves`).
     pub fn counts(&self, c: &RecorderConfig) -> bool {
-        c.protocol != Protocol::Pattern && (c.enabled || (!c.slots_off && self.schedules.of(&c.id).iter().any(|s| s.enabled)))
+        reserves(c, self.schedules.of(&c.id).iter().any(|s| s.enabled), self.reach(c))
     }
 
     /// A stopped recorder records during its slots, from a little before (the connection takes time).
@@ -1344,17 +1406,17 @@ impl Manager {
         for r in self.recs() {
             let o = r.config();
             let measured = r.status.lock().unwrap().measured;
-            let need = if self.counts(&o) { self.need_of(&o, measured).unwrap_or(0) } else { 0 };
+            let need = if self.counts(&o) { self.need_of(&o, measured) } else { 0 };
             before += need;
             if o.id == c.id {
                 known = true;
-                after += self.need_of(c, measured).unwrap_or(0);
+                after += self.need_of(c, measured);
             } else {
                 after += need;
             }
         }
         if !known {
-            after += self.need_of(c, 0).unwrap_or(0);
+            after += self.need_of(c, 0);
         }
         if after > cap && after > before {
             return Err("not enough disk space for this loop".into());
@@ -1420,8 +1482,10 @@ impl Manager {
                 }
             }
         }
-        // The Core lists only its sources that are on: the others are hidden here.
+        // The Core lists only its sources that are on: the others are hidden here, and reserve no
+        // space (they cannot record).
         let present: std::collections::HashSet<&str> = list.sources.iter().filter(|s| wanted(s, own)).map(|s| s.key.as_str()).collect();
+        *self.core_keys.lock().unwrap() = Some(list.sources.iter().filter(|s| wanted(s, own)).map(|s| (s.key.clone(), s.relay.is_some() || s.key.starts_with("stream-in/"))).collect());
         let gone: std::collections::HashSet<String> = self
             .recs()
             .into_iter()
@@ -1758,20 +1822,63 @@ fn load_runs(dir: &Path) -> Vec<Run> {
 mod tests {
     use super::*;
 
+    fn core_rec(json: &str) -> RecorderConfig {
+        let mut c: RecorderConfig = serde_json::from_str(json).unwrap();
+        c.normalize();
+        c
+    }
+
     #[test]
     fn loop_needs() {
-        let mut c: RecorderConfig = serde_json::from_str(
-            r#"{"name":"a","protocol":"core","url":"stream-in/cam1","loopHours":24,"bitrate":10}"#,
-        )
-        .unwrap();
         // (10 + 1.5) Mb/s × 24 h × 1.05 ≈ 130 GB
-        assert_eq!(loop_need(&c, 0).map(|b| b / 1_000_000_000), Some(130));
-        // the measured bitrate wins
-        assert!(loop_need(&c, 20_000_000).unwrap() > loop_need(&c, 0).unwrap());
-        assert!(loop_need(&c, 2_000_000).unwrap() < loop_need(&c, 0).unwrap());
+        assert_eq!(loop_bytes(10.0, 24) / 1_000_000_000, 130);
+        // TF1: 5.3 Mb/s measured, 12 h: (5.3 + 1.5) × 12 h × 1.05 = 38.556 GB
+        assert!((loop_bytes(5.3, 12) as f64 / 1e9 - 38.556).abs() < 1e-6);
         // nothing known: 8 Mb/s
-        c.bitrate = 0.0;
-        assert_eq!(loop_need(&c, 0).map(|b| b / 1_000_000_000), Some(107));
+        assert_eq!(loop_bytes(DEFAULT_MBPS, 24) / 1_000_000_000, 107);
+    }
+
+    #[test]
+    fn loop_bitrates() {
+        // A source of the Core read in MXL and encoded here: the bitrate chosen.
+        let mxl = core_rec(r#"{"name":"a","protocol":"core","url":"sdi/0/1","bitrate":40}"#);
+        assert_eq!(loop_mbps(&mxl, 0, Reach::default()), 40.0);
+        // the measured bitrate wins
+        assert_eq!(loop_mbps(&mxl, 5_300_000, Reach::default()), 5.3);
+        // Given by the Core as it receives it: the 25 Mb/s put by default is not what is recorded.
+        let relayed = core_rec(r#"{"name":"b","protocol":"core","url":"stream-in/tf1"}"#);
+        assert_eq!(relayed.bitrate, 25.0);
+        let r = Reach { relayed: true, ..Reach::default() };
+        assert_eq!(loop_mbps(&relayed, 0, r), DEFAULT_MBPS);
+        // the Core's measure, when it has one
+        assert_eq!(loop_mbps(&relayed, 0, Reach { core_mbps: 6.5, ..r }), 6.5);
+        assert_eq!(loop_mbps(&relayed, 5_300_000, Reach { core_mbps: 6.5, ..r }), 5.3);
+        // A web page: the bitrate of its settings (what is encoded).
+        let page = core_rec(r#"{"name":"c","protocol":"page","url":"https://x.org"}"#);
+        assert_eq!(loop_mbps(&page, 0, Reach::default()), 6.0);
+        // A YouTube live, nothing known: 8 Mb/s.
+        let web = core_rec(r#"{"name":"d","protocol":"web","url":"https://youtube.com/live/x"}"#);
+        assert_eq!(loop_mbps(&web, 0, Reach::default()), DEFAULT_MBPS);
+    }
+
+    #[test]
+    fn who_reserves() {
+        let mut c = core_rec(r#"{"name":"a","protocol":"core","url":"stream-in/bfm","enabled":true}"#);
+        let here = Reach::default();
+        let gone = Reach { gone: true, ..here };
+        // Recording all the time: its loop, unless its source is no longer in the Core.
+        assert!(reserves(&c, false, here));
+        assert!(!reserves(&c, false, gone));
+        assert!(!reserves(&c, true, gone));
+        // Stopped: only with slots programmed, and not turned off.
+        c.enabled = false;
+        assert!(!reserves(&c, false, here));
+        assert!(reserves(&c, true, here));
+        c.slots_off = true;
+        assert!(!reserves(&c, true, here));
+        // A test pattern never.
+        let p = core_rec(r#"{"name":"p","protocol":"pattern","enabled":true}"#);
+        assert!(!reserves(&p, true, here));
     }
 
     #[test]

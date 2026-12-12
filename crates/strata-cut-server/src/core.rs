@@ -369,6 +369,16 @@ impl Core {
         self.sources().ok().and_then(|l| l.sources.iter().find(|s| s.key == key).map(|s| (s.settling, s.disconnected))).unwrap_or_default()
     }
 
+    /// Le débit que le Core a mesuré d'une source (Mb/s), d'après ce qu'il en a dit dernièrement
+    /// (sans nouvelle demande) : celui du relais qu'il encode, ou celui reçu d'une entrée SRT.
+    pub fn known_mbps(&self, key: &str) -> Option<f64> {
+        let c = self.cache.lock().unwrap();
+        let (_, v) = c.status.get(key)?;
+        let relay = v["relayStatus"]["kbps"].as_f64().unwrap_or(0.0) / 1000.0;
+        let srt = v["stream"]["srt"]["rateMbps"].as_f64().unwrap_or(0.0);
+        [relay, srt].into_iter().find(|m| *m > 0.0)
+    }
+
     pub fn proxy_of(&self, key: &str) -> Option<String> {
         self.sources().ok()?.sources.iter().find(|s| s.key == key)?.proxy.clone()
     }

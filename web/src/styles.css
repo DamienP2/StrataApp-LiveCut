@@ -2054,6 +2054,12 @@ th .gr-ico, .gr-opt .gr-ico { width: 22px; height: 22px; border-radius: 6px; }
 .cl-empty { margin: 0; padding: 24px; text-align: center; color: var(--text-3); }
 .cl-sum { color: var(--text-2); }
 .cl-sum b { color: var(--text); }
+/* Control Room › Sources absentes; a name worn by two recorders */
+.gs-ico { color: var(--text-2); background: var(--panel-3); }
+.cl-row.gs-row { grid-template-columns: minmax(0, 1fr) 110px 60px 90px 120px; cursor: default; }
+.gs-acts { display: flex; align-items: center; justify-content: flex-end; gap: 6px; }
+.cl-name .dup-tag { margin-left: 8px; }
+.dup-tag { flex: none; padding: 0 5px; border: 1px solid var(--line-2); border-radius: 4px; font-size: 10px; line-height: 15px; font-weight: 600; color: var(--text-3); white-space: nowrap; }
 .cl-news-row strong .who { display: block; font-weight: 400; font-size: 11.5px; color: var(--text-3); overflow: hidden; text-overflow: ellipsis; }
 .cl-news-row.mine { background: var(--accent-soft, var(--panel-2)); }
 .cl-news-row { grid-template-columns: 28px minmax(120px, 1fr) minmax(140px, 1.4fr) minmax(100px, 1fr) 56px auto auto auto auto; }

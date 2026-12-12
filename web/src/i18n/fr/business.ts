@@ -671,4 +671,13 @@ export const business: Record<string, string> = {
   'Deliver': 'Livrer',
   'Take back': 'Reprendre',
   'Not in a running order': 'Hors conducteur',
+  // Espace des boucles : qui le prend, les sources absentes, les noms en double.
+  'Missing sources': 'Sources absentes',
+  'Source missing': 'Source absente',
+  'Nothing received': 'Rien reçu',
+  'Reserved by': 'Réservé par',
+  '+{n} others': '+{n} autres',
+  'Same name': 'Doublon',
+  'Delete “{name}”?': 'Supprimer « {name} » ?',
+  'Its loop is erased. Its clips stay.': 'Sa boucle est effacée. Ses extraits restent.',
 };

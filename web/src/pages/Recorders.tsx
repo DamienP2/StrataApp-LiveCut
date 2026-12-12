@@ -114,8 +114,8 @@ export function RecorderModal({ rec, from, preset, onClose }: { rec: Recorder | 
   // The loop's space: reserved from the bitrate (the measured one if higher), against what the disk gives the loops.
   // The bitrate measured (else the one of former settings, else 8 Mb/s, as the server).
   const measured = rec ? (status[rec.id]?.measured ?? 0) / 1e6 : 0;
-  const need = c.enabled ? loopBytes(measured || c.bitrate, c.loopHours) : 0;
-  const others = space ? space.recorders.filter((r) => r.enabled && r.id !== rec?.id).reduce((a, r) => a + (r.need ?? 0), 0) : 0;
+  const need = c.enabled ? loopBytes(space?.recorders.find((r) => r.id === rec?.id)?.mbps ?? (measured || c.bitrate), c.loopHours) : 0;
+  const others = space ? space.recorders.filter((r) => r.reserves && r.id !== rec?.id).reduce((a, r) => a + r.need, 0) : 0;
   const left = space?.capacity != null ? Math.max(0, space.capacity - others) : null;
   const tooBig = left !== null && need > left;
 
@@ -159,7 +159,7 @@ export function RecorderModal({ rec, from, preset, onClose }: { rec: Recorder | 
         <div className="sc-rm-form set-grid two">
           {/* A source of the Core: its name is the Core's (taken again as it changes there). */}
           {c.protocol !== 'core' && (
-            <Field label={t('Name')}>
+            <Field label={t('Name')} hint={space?.recorders.some((r) => r.id !== rec?.id && r.name === c.name.trim()) ? <span className="sc-warn-text">{t('Same name')}</span> : undefined}>
               <input value={c.name} autoFocus onChange={(e) => set({ name: e.target.value })} />
             </Field>
           )}

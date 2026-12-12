@@ -745,13 +745,17 @@ async fn storage(State(s): State<Shared>, CurrentUser(me): CurrentUser) -> ApiRe
                 let st = r.status.lock().unwrap().clone();
                 let c = r.config();
                 let held = m.programmed_held(r);
+                let reach = m.reach(&c);
                 programmed = (programmed.0 + held.0, programmed.1 + held.1);
                 json!({
                     // What its programmed slots recorded, kept longer than its loop.
                     "programmedBytes": held.0, "programmed": held.1,
                     "id": r.id, "name": c.name, "enabled": c.enabled, "loopHours": c.loop_hours,
                     "expected": c.bitrate, "bitrate": st.bitrate, "bytes": st.bytes, "loopBytes": st.loop_bytes,
-                    "need": m.need_of(&c, st.measured), "oldest": st.oldest, "newest": st.newest,
+                    // Its full loop (and the bitrate it is reckoned at), whether it reserves it, and
+                    // a source the Core no longer offers (it cannot record: it reserves nothing).
+                    "need": m.need_of(&c, st.measured), "mbps": m.mbps_of(&c, st.measured), "reserves": m.counts(&c), "gone": reach.gone,
+                    "slotsOff": c.slots_off, "oldest": st.oldest, "newest": st.newest,
                     "spaceLimited": st.space_limited,
                     // Its clips: how many, and their bytes.
                     "clips": clips_of.get(&r.id).map_or(0, |c| c.0), "clipBytes": clips_of.get(&r.id).map_or(0, |c| c.1),

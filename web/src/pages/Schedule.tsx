@@ -9,7 +9,7 @@ import { createPortal } from 'react-dom';
 import { useDisplayPref } from '../displayPrefs';
 import { kindOf, SOURCE_KINDS } from '../ui/sourceKinds';
 import { useShallow } from 'zustand/react/shallow';
-import { BrushCleaning, CalendarClock, ChevronLeft, ChevronRight, Plus, Scissors, Trash2, TriangleAlert, Tv, WifiOff, X } from 'lucide-react';
+import { BrushCleaning, CalendarClock, ChevronLeft, ChevronRight, Plus, Scissors, Trash2, TriangleAlert, Tv, Unplug, WifiOff, X } from 'lucide-react';
 import { api, can, serverEvents, serverNow, useApp } from '../store';
 import { locale, t, tc } from '../i18n';
 import { navigate } from '../router';
@@ -25,7 +25,8 @@ import { Receiving, receiving } from '../ui/Receiving';
 import type { Programme, Recorder, Slot } from '../types';
 import { explainGuard } from '../ui/guard';
 import { showError } from '../ui/serverError';
-import { recWithLoop } from '../ui/RecLoop';
+import { recWithLoop, sameNames, type Space } from '../ui/RecLoop';
+import { GoneSources } from './GoneSources';
 import { ClearLoops, fmtBytes } from './ClearLoops';
 
 /** 1 = Monday … 7 = Sunday: their short names in the interface's language. */
@@ -54,6 +55,15 @@ export function Schedule() {
   const [edit, setEdit] = useState<{ slot: Slot | null; initial?: Partial<Slot> } | null>(null);
   // Emptying loops (administrators): all of them to choose from, or one source.
   const [clearing, setClearing] = useState<{ one?: string } | null>(null);
+  // The recorders whose source is no longer in the Core (administrators): shown nowhere else.
+  const isAdmin = can.admin(user);
+  const [space, setSpace] = useState<Space | null>(null);
+  const [goneOpen, setGoneOpen] = useState(false);
+  const loadSpace = useCallback(() => {
+    if (isAdmin) api<Space>('GET', '/api/storage').then(setSpace, () => {});
+  }, [isAdmin]);
+  useEffect(loadSpace, [loadSpace, recorders]);
+  const gone = space?.recorders.filter((r) => r.gone) ?? [];
   const load = useCallback(async () => {
     try {
       setSlots((await api<{ slots: Slot[] }>('GET', '/api/schedules')).slots);
@@ -91,6 +101,7 @@ export function Schedule() {
   const [selId, setSel] = useDisplayPref<string>('schedule.sel', '');
   const selected = programmed.find((r) => r.id === selId) ?? shown[0] ?? programmed[0] ?? null;
   const names = useMemo(dayNames, []);
+  const twice = useMemo(() => sameNames(space ? space.recorders.map((r) => r.name) : recorders.map((r) => r.name)), [space, recorders]);
   if (!slots) return <div className="loading">{t('Loading…')}</div>;
 
   return (
@@ -112,6 +123,7 @@ export function Schedule() {
             mayStop={mayStop}
             selected={selected}
             recordingCount={programmed.filter(recording).length}
+            twice={twice}
             onSelect={(r) => setSel(r.id)}
             onOpen={(slot) => setEdit({ slot })}
             onNew={(initial) => setEdit({ slot: null, initial })}
@@ -131,9 +143,15 @@ export function Schedule() {
         <button type="button" className={kind === 'rec' ? 'on' : ''} onClick={() => setKind('rec')}>
           <span className="sc-rec" /> {t('Recording')} <small>{programmed.filter(recording).length}</small>
         </button>
+        {gone.length > 0 && (
+          <button type="button" onClick={() => setGoneOpen(true)}>
+            <Unplug /> {t('Missing sources')} <small>{gone.length}</small>
+          </button>
+        )}
         <span className="spacer" />
         <span className="cr-hint">{t('Right click on a source: more actions')}</span>
       </nav>
+      {goneOpen && space && <GoneSources recorders={space.recorders} onChanged={loadSpace} onClose={() => setGoneOpen(false)} />}
       {clearing && <ClearLoops recorders={all} one={clearing.one} onClose={() => setClearing(null)} />}
       {edit && <SlotModal slot={edit.slot} initial={edit.initial} recorders={programmed} preset={null} names={names} timezone={timezone} admin={edit.slot ? mayEdit(edit.slot) : admin} onClose={() => setEdit(null)} />}
     </div>
@@ -522,7 +540,7 @@ const recMode = (r: Recorder): RecMode => (r.enabled ? 'continuous' : r.slotsOff
 
 /** A source at the head of its line: its picture (OFF on it while it does not record), its logo
  * and name, and (as the role allows) REC | OFF: record it all the time, or stop. */
-function SourceHead({ rec, canRec, mayStop, selected, onSelect, onMenu }: { rec: Recorder; canRec: boolean; mayStop: (r: Recorder) => boolean; selected: boolean; onSelect: () => void; onMenu: (e: React.MouseEvent) => void }) {
+function SourceHead({ rec, canRec, mayStop, selected, twice, onSelect, onMenu }: { rec: Recorder; canRec: boolean; mayStop: (r: Recorder) => boolean; selected: boolean; twice: boolean; onSelect: () => void; onMenu: (e: React.MouseEvent) => void }) {
   const st = useApp((s) => s.status[rec.id]);
   const [busy, setBusy] = useState(false);
   const setMode = async (mode: 'slots') => {
@@ -559,6 +577,7 @@ function SourceHead({ rec, canRec, mayStop, selected, onSelect, onMenu }: { rec:
       <span className="sc-cal-info-name">
         <RecLogo rec={rec} size="sm" />
         <b title={rec.name}>{rec.name}</b>
+        {twice && <small className="dup-tag">{t('Same name')}</small>}
       </span>
       {(rec.enabled ? mayStop(rec) : canRec) && (
         <span className="sc-recseg" role="group" aria-label="REC" onClick={(e) => e.stopPropagation()}>
@@ -625,7 +644,7 @@ function EpgCard({ g, r, x, y, timezone, admin }: { g: Programme; r: Recorder; x
   );
 }
 
-function Calendar(p: { recorders: Recorder[]; slots: Slot[]; timezone: string; admin: boolean; canRec: boolean; mayStop: (r: Recorder) => boolean; selected: Recorder | null; recordingCount: number; onSelect: (r: Recorder) => void; onOpen: (s: Slot) => void; onNew: (initial: Partial<Slot>) => void; onClear?: (r?: Recorder) => void }) {
+function Calendar(p: { recorders: Recorder[]; slots: Slot[]; timezone: string; admin: boolean; canRec: boolean; mayStop: (r: Recorder) => boolean; selected: Recorder | null; recordingCount: number; twice: Set<string>; onSelect: (r: Recorder) => void; onOpen: (s: Slot) => void; onNew: (initial: Partial<Slot>) => void; onClear?: (r?: Recorder) => void }) {
   const { recorders, slots, timezone, admin, canRec, mayStop, onOpen, onNew } = p;
   // 6 h by default (from an hour ago), 12 h, a day, a week.
   const [view, setView] = useDisplayPref<View>('schedule.view', '6h');
@@ -818,6 +837,7 @@ function Calendar(p: { recorders: Recorder[]; slots: Slot[]; timezone: string; a
                 canRec={canRec}
                 mayStop={mayStop}
                 selected={p.selected?.id === r.id}
+                twice={p.twice.has(r.name)}
                 onSelect={() => p.onSelect(r)}
                 onMenu={(e) =>
                   openContextMenu(e, [
