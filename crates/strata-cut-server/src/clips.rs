@@ -187,6 +187,15 @@ pub struct Job {
     pub clip: Option<String>,
     /// Waiting for the GPU (the Core's queue: the live goes first).
     pub gpu_wait: bool,
+    /// What the clip will be, for its card in Extraits until it is made: its kind, its source,
+    /// the server time of its first frame (ms), its frames and their rate, when it was asked.
+    pub kind: Kind,
+    pub recorder_name: String,
+    pub start: i64,
+    pub frames: u32,
+    pub fps_num: u32,
+    pub fps_den: u32,
+    pub created_at: i64,
     #[serde(skip)]
     req: ClipRequest,
     #[serde(skip)]
@@ -403,11 +412,21 @@ impl Clips {
         out
     }
 
-    /// The extractions this account asked for (an admin: all of them).
+    /// The extractions this account asked for (`mine`), and the others' it would see once made
+    /// (an admin: all of them; else as `Clip::may` "view": the others' clips of a source it sees).
     pub fn jobs_json(&self, me: &crate::auth::User) -> Value {
+        let others = me.can("clips.access") && me.can("clips.all.view");
         let jobs = self.jobs.lock().unwrap();
-        let mine: Vec<&Job> = jobs.iter().filter(|j| me.is_admin() || j.by_id == me.id).collect();
-        serde_json::to_value(mine).unwrap_or_default()
+        let list: Vec<Value> = jobs
+            .iter()
+            .filter(|j| j.by_id == me.id || me.is_admin() || (others && crate::groups::sees_source(me, &j.recorder)))
+            .map(|j| {
+                let mut v = serde_json::to_value(j).unwrap_or_default();
+                v["mine"] = json!(j.by_id == me.id);
+                v
+            })
+            .collect();
+        Value::Array(list)
     }
 
     fn jobs_changed(&self) {
@@ -629,8 +648,9 @@ impl Clips {
         }
     }
 
-    /// Checks a request and queues it (at most `MAX_WAITING` jobs waiting, `MAX_WAITING_EACH` an account).
-    fn queue(&self, mut req: ClipRequest, by: &str, by_id: &str) -> Result<Job, String> {
+    /// Checks a request and queues it (at most `MAX_WAITING` jobs waiting, `MAX_WAITING_EACH` an
+    /// account). `again`: a failed job's id, queued again in its place.
+    fn queue(&self, mut req: ClipRequest, by: &str, by_id: &str, again: Option<String>) -> Result<Job, String> {
         let rec = self.recorders.get(&req.recorder).ok_or("no such recorder")?;
         if req.kind == Kind::Image {
             req.frames = 1;
@@ -672,7 +692,7 @@ impl Clips {
                 }
             }
         }
-        {
+        let (start, fps_num, fps_den) = {
             let runs = rec.runs.read().unwrap();
             let run = runs.iter().find(|r| r.meta.id == req.run).ok_or("this part of the loop was removed")?;
             let fps = run.meta.media.as_ref().map(|m| m.fps()).unwrap_or(25.0);
@@ -683,12 +703,40 @@ impl Clips {
             if run.covering(req.t - half, req.t + req.frames as f64 / fps - half).is_none() {
                 return Err(if run.first_wall().is_some() && run.master.front().is_some_and(|s| s.t0 > req.t) { "this part of the loop was removed".into() } else { "the clip crosses a gap in the recording".into() });
             }
-        }
-        let id = new_id();
+            // As the clip will say (`cut`).
+            let rate = run.meta.media.as_ref().filter(|m| m.fps_den != 0).map(|m| (m.fps_num, m.fps_den)).unwrap_or((25, 1));
+            (run.wall_of(req.t).unwrap_or(0.0).round() as i64, rate.0, rate.1)
+        };
+        let id = again.unwrap_or_else(new_id);
         let name = if name.is_empty() { format!("{} {}", rec.config().name, id) } else { name };
         self.recorders.pin(Pin { id: id.clone(), recorder: req.recorder.clone(), run: req.run.clone(), from: req.t - 1.0 });
-        let job = Job { id, name, recorder: req.recorder.clone(), state: JobState::Queued, progress: 0.0, message: String::new(), clip: None, gpu_wait: false, req, by: by.to_string(), by_id: by_id.to_string(), ended: None };
-        self.jobs.lock().unwrap().push(job.clone());
+        let job = Job {
+            id,
+            name,
+            recorder: req.recorder.clone(),
+            state: JobState::Queued,
+            progress: 0.0,
+            message: String::new(),
+            clip: None,
+            gpu_wait: false,
+            kind: req.kind,
+            recorder_name: rec.config().name,
+            start,
+            frames: req.frames,
+            fps_num,
+            fps_den,
+            created_at: now_ms(),
+            req,
+            by: by.to_string(),
+            by_id: by_id.to_string(),
+            ended: None,
+        };
+        {
+            let mut jobs = self.jobs.lock().unwrap();
+            // Queued again: in place of the failed one.
+            jobs.retain(|j| j.id != job.id);
+            jobs.push(job.clone());
+        }
         self.jobs_changed();
         self.wake.notify_one();
         Ok(job)
@@ -1050,11 +1098,12 @@ fn h264_args(fmt: &str, card: Card, fields: bool) -> Vec<String> {
 
 async fn worker(c: Arc<Clips>) {
     loop {
-        // Finished jobs leave the list after a minute.
+        // Finished jobs leave the list after a minute; failed ones after an hour (until then, tried
+        // again or put away from their card).
         let expired = {
             let mut jobs = c.jobs.lock().unwrap();
             let before = jobs.len();
-            jobs.retain(|j| j.ended.is_none_or(|e| e.elapsed() < Duration::from_secs(60)));
+            jobs.retain(|j| j.ended.is_none_or(|e| e.elapsed() < Duration::from_secs(if j.state == JobState::Error { 3600 } else { 60 })));
             before != jobs.len()
         };
         if expired {
@@ -1068,6 +1117,7 @@ async fn worker(c: Arc<Clips>) {
         *c.running.lock().unwrap() = Some(Running { job: job.id.clone(), recorder: job.req.recorder.clone(), pid: None, cancelled: false });
         c.set_job(&job.id, |j| j.state = JobState::Running);
         let result = c.cut(&job).await;
+        let cancelled = c.cancelled(&job.id);
         *c.running.lock().unwrap() = None;
         c.recorders.unpin(&job.id);
         match result {
@@ -1087,6 +1137,12 @@ async fn worker(c: Arc<Clips>) {
                     j.ended = Some(Instant::now());
                 });
                 c.clips_changed();
+            }
+            // Cancelled: gone, not failed.
+            Err(_) if cancelled => {
+                tracing::info!("clip {}: cancelled", job.name);
+                c.jobs.lock().unwrap().retain(|j| j.id != job.id);
+                c.jobs_changed();
             }
             Err(e) => {
                 tracing::warn!("clip {}: {e}", job.name);
@@ -1109,6 +1165,7 @@ pub fn routes() -> Router<Shared> {
         .route("/api/clips/{id}/download", get(download))
         .route("/api/clips/{id}/thumb.jpg", get(thumb))
         .route("/api/jobs/{id}", delete(cancel))
+        .route("/api/jobs/{id}/retry", axum::routing::post(retry))
         .route("/api/clips/space", get(space))
         .route("/api/clips/peak", axum::routing::post(peak))
 }
@@ -1270,7 +1327,7 @@ async fn create(State(s): State<Shared>, CurrentUser(me): CurrentUser, Json(mut 
         return Err((StatusCode::FORBIDDEN, "you do not have the rights for this".into()));
     }
     req.send_to.dedup();
-    let job = s.clips.queue(req, me.name(), &me.id).map_err(bad)?;
+    let job = s.clips.queue(req, me.name(), &me.id, None).map_err(bad)?;
     Ok((StatusCode::ACCEPTED, Json(serde_json::to_value(job).unwrap_or_default())))
 }
 
@@ -1295,6 +1352,24 @@ async fn cancel(State(s): State<Shared>, CurrentUser(me): CurrentUser, UrlPath(i
         }
     }
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// A failed extraction made again, as it was asked (by whom asked it, or an admin), in its place.
+async fn retry(State(s): State<Shared>, CurrentUser(me): CurrentUser, UrlPath(id): UrlPath<String>) -> ApiResult<(StatusCode, Json<Value>)> {
+    require(me.can_extract())?;
+    let job = s.clips.jobs.lock().unwrap().iter().find(|j| j.id == id).cloned().ok_or_else(|| not_found("job"))?;
+    if job.by_id != me.id && !me.is_admin() {
+        return Err((StatusCode::FORBIDDEN, "only the one who asked for this clip can try it again".into()));
+    }
+    if job.state != JobState::Error {
+        return Err(bad("this extraction did not fail"));
+    }
+    require(crate::groups::sees_source(&me, &job.req.recorder))?;
+    if job.req.send_to.iter().any(|t| !s.sends.target(t).is_some_and(|t| t.extract_to(&me))) {
+        return Err((StatusCode::FORBIDDEN, "you do not have the rights for this".into()));
+    }
+    let job = s.clips.queue(job.req, &job.by, &job.by_id, Some(id)).map_err(bad)?;
+    Ok((StatusCode::ACCEPTED, Json(serde_json::to_value(job).unwrap_or_default())))
 }
 
 /// "Plateau 1 / 14:32" → "Plateau 1 - 14-32.mp4" (no path characters), with the file's extension.

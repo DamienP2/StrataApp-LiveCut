@@ -6,13 +6,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useDisplayPref } from '../displayPrefs';
 import { useShallow } from 'zustand/react/shallow';
-import { AudioLines, CalendarClock, Check, CheckCheck, Clapperboard, Download, Film, Globe2, Hourglass, Image as ImageIcon, ListChecks, Lock, Play, Search, Share2, Trash2, Upload, UsersRound, X } from 'lucide-react';
+import { AudioLines, CalendarClock, Check, CheckCheck, Clapperboard, Download, Film, Globe2, Hourglass, Image as ImageIcon, ListChecks, Lock, Play, RotateCcw, Search, Share2, Trash2, Upload, UsersRound, X } from 'lucide-react';
 import { api, can, useApp, useChanged } from '../store';
-import { lang, locale, t, tn } from '../i18n';
+import { lang, locale, t, tc, tn } from '../i18n';
 import { confirmDialog } from '../ui/dialogs';
 import { RecLogo } from '../ui/RecLogo';
 import { clock, day, duration, fpsOf, size, timecode } from '../tc';
-import type { Clip } from '../types';
+import type { Clip, Job } from '../types';
 import { ClipPlayer } from './ClipPlayer';
 import { groupName, loadGroups, useGroups, type Group } from '../groups';
 import { showError } from '../ui/serverError';
@@ -78,7 +78,7 @@ function shareText(c: Clip, groups: Group[]): string {
 }
 
 export function Clips() {
-  const { user, timezone, toast, recorders } = useApp(useShallow((s) => ({ user: s.auth?.user, timezone: s.timezone, toast: s.toast, recorders: s.recorders })));
+  const { user, timezone, toast, recorders, jobs } = useApp(useShallow((s) => ({ user: s.auth?.user, timezone: s.timezone, toast: s.toast, recorders: s.recorders, jobs: s.jobs })));
   const groups = useGroups((s) => s.groups) ?? [];
   const [clips, setClips] = useState<Clip[] | null>(null);
   const [q, setQ] = useDisplayPref('clips.q', '');
@@ -150,17 +150,26 @@ export function Clips() {
       return next.size === p.size ? p : next;
     });
   }, [inTab]);
+  // The extractions under way (made: until their clip is in the list, at its place; one already
+  // made when the page opened is not shown).
+  const madeIds = useRef(new Set<string>());
+  const underWay = useRef(new Set<string>());
+  for (const c of all) madeIds.current.add(c.id);
+  for (const j of jobs) if (j.state === 'queued' || j.state === 'running') underWay.current.add(j.id);
+  const pending = jobs.filter((j) => !madeIds.current.has(j.id) && (j.state !== 'done' || underWay.current.has(j.id)));
+  const jobsInTab = clips ? pending.filter((j) => (tab === 'all' && seesAll) || (tab === 'mine' && j.mine)) : [];
   // Nothing of mine but shared clips: open on them.
   useEffect(() => {
-    if (clips && tab === 'mine' && !clips.some((c) => c.mine) && clips.some((c) => c.sharedWithMe)) setTab('shared');
+    if (clips && tab === 'mine' && !clips.some((c) => c.mine) && !pending.some((j) => j.mine) && clips.some((c) => c.sharedWithMe)) setTab('shared');
   }, [clips]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (!clips) return <div className="loading">{t('Loading…')}</div>;
   const fr = lang() === 'fr';
   const now = Date.now();
-  const count = { mine: all.filter((c) => c.mine).length, shared: all.filter((c) => c.sharedWithMe).length, all: all.length };
-  const sources = [...new Map(inTab.map((c) => [c.recorder, c.recorderName])).entries()];
+  const count = { mine: all.filter((c) => c.mine).length + pending.filter((j) => j.mine).length, shared: all.filter((c) => c.sharedWithMe).length, all: all.length + (seesAll ? pending.length : 0) };
+  const sources = [...new Map([...inTab.map((c) => [c.recorder, c.recorderName] as const), ...jobsInTab.map((j) => [j.recorder, j.recorderName ?? ''] as const)]).entries()];
   const shown = inTab.filter((c) => (!source || c.recorder === source) && (!q || `${c.name} ${c.recorderName} ${c.createdBy}`.toLowerCase().includes(q.toLowerCase())));
+  const shownJobs = jobsInTab.filter((j) => (!source || j.recorder === source) && (!q || `${j.name} ${j.recorderName ?? ''}`.toLowerCase().includes(q.toLowerCase())));
   const total = inTab.reduce((a, c) => a + c.size, 0);
   const recOf = (id: string) => recorders.find((r) => r.id === id);
   // What it may do with each clip: its own and the others' have their rights (the server says).
@@ -210,6 +219,21 @@ export function Clips() {
     );
   /** The last send of a clip to each place. */
   const sendsOf = (id: string): SendJob[] => sends.filter((j) => j.clip === id);
+  // An extraction: cancelled (under way) or put away (failed), or made again.
+  const dropJob = async (j: Job) => {
+    try {
+      await api('DELETE', `/api/jobs/${j.id}`);
+    } catch (e) {
+      showError(e);
+    }
+  };
+  const retryJob = async (j: Job) => {
+    try {
+      await api('POST', `/api/jobs/${j.id}/retry`);
+    } catch (e) {
+      showError(e);
+    }
+  };
   const remove = async (c: Clip) => {
     if (!(await confirmDialog({ title: t('Delete the clip “{name}”?', { name: c.name }), confirm: t('Delete'), danger: true }))) return;
     try {
@@ -276,7 +300,13 @@ export function Clips() {
   );
   // The newest first; the clip shown on the right: the one clicked, else the first.
   // Grouped by kind of clip (videos, sounds, images), the latest first in each.
-  const byKind = KINDS.map((k) => ({ ...k, clips: shown.filter((c) => (c.kind ?? 'video') === k.id).sort((a, b) => b.start - a.start) })).filter((g) => g.clips.length > 0);
+  // The extractions under way among them, at the place their clip will take.
+  const byKind = KINDS.map((k) => {
+    const cs = shown.filter((c) => (c.kind ?? 'video') === k.id).sort((a, b) => b.start - a.start);
+    const items: { id: string; start: number; c?: Clip; j?: Job }[] = [...cs.map((c) => ({ id: c.id, start: c.start, c })), ...shownJobs.filter((j) => (j.kind ?? 'video') === k.id).map((j) => ({ id: j.id, start: j.start ?? 0, j }))];
+    items.sort((a, b) => b.start - a.start);
+    return { ...k, clips: cs, items };
+  }).filter((g) => g.items.length > 0);
   const list = byKind.flatMap((g) => g.clips);
   listIds.current = list.map((c) => c.id);
   const cur = list.find((c) => c.id === curId) ?? list[0] ?? null;
@@ -312,6 +342,68 @@ export function Clips() {
     if (js.some((j) => j.state === 'error')) return { cls: 'err', text: t('Send failed') };
     if (js.some((j) => j.state === 'done')) return { cls: 'sent', text: t('Sent') };
     return { cls: 'ok', text: t('Ready') };
+  };
+
+  // An extraction under way, as the clip it will be: the picture at its IN (else nothing), its
+  // progress over it; failed: tried again or put away.
+  const jobCard = (j: Job) => {
+    const kind = j.kind ?? 'video';
+    const failed = j.state === 'error';
+    const waiting = j.state === 'queued' || (j.state === 'running' && !!j.gpuWait);
+    const pct = j.state === 'done' ? 100 : Math.round(j.progress * 100);
+    const mayAct = !!j.mine || admin;
+    const acts = !mayAct
+      ? []
+      : failed
+        ? [{ label: tc('job', 'Retry'), icon: <RotateCcw size={14} />, onClick: () => void retryJob(j) }, { label: t('Delete'), icon: <Trash2 size={14} />, danger: true, onClick: () => void dropJob(j) }]
+        : j.state === 'done'
+          ? []
+          : [{ label: t('Cancel'), icon: <X size={14} />, onClick: () => void dropJob(j) }];
+    return (
+      <div key={j.id} className={`cl-card cl-job ${failed ? 'failed' : ''}`} onContextMenu={(e) => openContextMenu(e, [{ note: j.name }, ...acts])}>
+        <div className={`cl-pic ${kind}`}>
+          {kind === 'audio' ? <span className="cl-sound" /> : j.start ? <img src={`/api/recorders/${j.recorder}/frame.jpg?at=${j.start}&h=144`} alt="" onError={(e) => (e.currentTarget.style.visibility = 'hidden')} /> : null}
+          <span className="cl-prog">
+            {failed ? (
+              <>
+                <strong title={t(j.message)}>{t('Failed')}</strong>
+                {mayAct && (
+                  <span className="cl-prog-acts">
+                    <button type="button" className="icon-btn" data-tip={tc('job', 'Retry')} aria-label={tc('job', 'Retry')} onClick={() => void retryJob(j)}>
+                      <RotateCcw size={14} />
+                    </button>
+                    <button type="button" className="icon-btn" data-tip={t('Delete')} aria-label={t('Delete')} onClick={() => void dropJob(j)}>
+                      <Trash2 size={14} />
+                    </button>
+                  </span>
+                )}
+              </>
+            ) : waiting ? (
+              <>
+                <span className="cl-spin" />
+                <small>{t('Waiting')}</small>
+              </>
+            ) : (
+              <span className="cl-ring" style={{ ['--p' as string]: `${pct}%` }}>
+                <span className="mono">{pct} %</span>
+              </span>
+            )}
+          </span>
+          {!failed && j.state !== 'done' && mayAct && (
+            <button type="button" className="cl-x" data-tip={t('Cancel')} aria-label={t('Cancel')} onClick={() => void dropJob(j)}>
+              <X size={13} />
+            </button>
+          )}
+          <span className="cl-dur mono">{kind === 'image' ? t('Image') : duration(j.frames ?? 0, fpsOf(j.fpsNum ?? 25, j.fpsDen ?? 1))}</span>
+        </div>
+        <div className="cl-txt">
+          <strong title={j.name}>{j.name}</strong>
+          <span className="mono">
+            {j.recorderName} · {j.start ? clock(j.start, timezone).slice(0, 5) : ''}
+          </span>
+        </div>
+      </div>
+    );
   };
 
   return (
@@ -372,7 +464,7 @@ export function Clips() {
               </label>
               <span className="spacer" />
               <span className="muted cl-count">
-                {tn(list.length, '{n} clip', '{n} clips')} · {size(list.reduce((n, c) => n + c.size, 0), locale(), fr)}
+                {tn(list.length + shownJobs.length, '{n} clip', '{n} clips')} · {size(list.reduce((n, c) => n + c.size, 0), locale(), fr)}
               </span>
               {list.length > 0 && (
                 <button type="button" className="btn ghost" data-tip={t('Ctrl / ⌘ + click: one more · Shift + click: a run · Ctrl / ⌘ + A: all')} onClick={() => setSelecting(true)}>
@@ -404,7 +496,7 @@ export function Clips() {
                   </section>
                 )}
               </div>
-            ) : list.length === 0 ? (
+            ) : byKind.length === 0 ? (
               <div className="empty big">
                 {q || source ? <Search size={22} /> : <Clapperboard size={22} />}
                 <p>{q || source ? t('No match') : tab === 'shared' ? t('No clip is shared with you') : t('No clip')}</p>
@@ -414,10 +506,11 @@ export function Clips() {
                 {byKind.map((g) => (
                   <section key={g.id} className="cl-kind">
                     <h3 className="cl-kind-head">
-                      {g.icon} {t(g.label)} <small>{g.clips.length}</small>
+                      {g.icon} {t(g.label)} <small>{g.items.length}</small>
                     </h3>
                     <div className="cl-grid">
-                    {g.clips.map((c) => {
+                    {g.items.map(({ c, j }) => {
+                      if (!c) return jobCard(j!);
                       const fps = fpsOf(c.fpsNum, c.fpsDen);
                       const st = stateOf(c);
                       return (
@@ -509,12 +602,12 @@ export function Clips() {
 
       <nav className="cr-tabs" aria-label={t('Sources')}>
         <button type="button" className={source === null ? 'on' : ''} onClick={() => setSource(null)}>
-          {t('All sources')} <small>{inTab.length}</small>
+          {t('All sources')} <small>{inTab.length + jobsInTab.length}</small>
         </button>
         {sources.map(([id, name]) => (
           <button key={id} type="button" className={source === id ? 'on' : ''} onClick={() => setSource(id)}>
             <RecLogo rec={recOf(id)} size="sm" />
-            {name} <small>{inTab.filter((c) => c.recorder === id).length}</small>
+            {name} <small>{inTab.filter((c) => c.recorder === id).length + jobsInTab.filter((j) => j.recorder === id).length}</small>
           </button>
         ))}
         <span className="spacer" />
