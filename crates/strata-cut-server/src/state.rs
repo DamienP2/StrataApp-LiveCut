@@ -39,7 +39,14 @@ impl AppState {
         m.insert("recorders".into(), crate::ws::only_seen(me, self.recorders.list_json(me.is_admin()), "id"));
         m.insert("status".into(), crate::ws::only_seen(me, self.recorders.status_json(), "id"));
         m.insert("jobs".into(), self.clips.jobs_json(me));
+        m.insert("full".into(), json!(self.recorders.full.list()));
         m
+    }
+
+    /// A space full, or no longer (`crate::full`): what writes there stops, the pages are told.
+    /// Whether it changed.
+    pub fn set_full(&self, space: &str, full: bool) -> bool {
+        crate::full::apply(&self.recorders, &self.clips, space, full)
     }
 }
 

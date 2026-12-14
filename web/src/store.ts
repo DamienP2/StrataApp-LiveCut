@@ -133,6 +133,8 @@ interface AppStore {
   allRecorders: Recorder[];
   status: Record<string, RecorderStatus>;
   jobs: Job[];
+  /** The spaces whose disk the Core says full ("loops", "clips"): nothing is recorded or extracted there. */
+  full: string[];
   /** Hellos received: each reconnection (with the rights of now) gives a new one. */
   hellos: number;
   init: () => Promise<void>;
@@ -206,6 +208,7 @@ export const useApp = create<AppStore>((set, get) => ({
   allRecorders: [],
   status: {},
   jobs: [],
+  full: [],
   hellos: 0,
 
   init: async () => {
@@ -260,6 +263,7 @@ export const useApp = create<AppStore>((set, get) => ({
             allRecorders: (e.recorders as Recorder[]) ?? [],
             status: Object.fromEntries(((e.status as RecorderStatus[]) ?? []).map((s) => [s.id, s])),
             jobs: (e.jobs as Job[]) ?? [],
+            full: (e.full as string[]) ?? [],
             hellos: get().hellos + 1,
           });
           const a = get().auth;
@@ -279,6 +283,9 @@ export const useApp = create<AppStore>((set, get) => ({
           break;
         case 'jobs':
           set({ jobs: e.jobs as Job[] });
+          break;
+        case 'full':
+          set({ full: (e.spaces as string[]) ?? [] });
           break;
         case 'reconnect':
           // Rights changed in the Core: back at once, with the new ones (the server closes).

@@ -489,6 +489,45 @@ impl Clips {
         self.jobs_changed();
     }
 
+    /// The Core says the clips' disk full, or no longer: full, the extractions under way and waiting
+    /// fail ("disk full": tried again by hand once there is room; the part file of the one being
+    /// cut goes, as when it is cancelled), and none is asked for until there is room. No longer
+    /// full, nothing starts again by itself. Whether it changed (said again: nothing).
+    pub fn set_full(&self, full: bool) -> bool {
+        if !self.recorders.full.set(crate::full::CLIPS, full) {
+            return false;
+        }
+        if !full {
+            tracing::info!("the clips' disk is no longer full: extractions may be asked for again");
+            return true;
+        }
+        let waiting: Vec<String> = {
+            let mut jobs = self.jobs.lock().unwrap();
+            jobs.iter_mut()
+                .filter(|j| j.state == JobState::Queued)
+                .map(|j| {
+                    j.state = JobState::Error;
+                    j.message = crate::full::DISK_FULL.into();
+                    j.ended = Some(Instant::now());
+                    j.id.clone()
+                })
+                .collect()
+        };
+        for job in &waiting {
+            self.recorders.unpin(job);
+        }
+        let running = self.running.lock().unwrap().as_mut().map(|r| {
+            r.why = Some(crate::full::DISK_FULL.into());
+            r.job.clone()
+        });
+        if let Some(job) = &running {
+            self.cancel_running(job);
+        }
+        tracing::warn!("the clips' disk is full: {} extraction(s) stopped; none until there is room", waiting.len() + running.iter().count());
+        self.jobs_changed();
+        true
+    }
+
     /// Stops the cutting of this job (only this one: the next may have started meanwhile).
     fn cancel_running(&self, job: &str) {
         if let Some(r) = self.running.lock().unwrap().as_mut().filter(|r| r.job == job) {
@@ -651,6 +690,8 @@ impl Clips {
     /// Checks a request and queues it (at most `MAX_WAITING` jobs waiting, `MAX_WAITING_EACH` an
     /// account). `again`: a failed job's id, queued again in its place.
     fn queue(&self, mut req: ClipRequest, by: &str, by_id: &str, again: Option<String>) -> Result<Job, String> {
+        // The clips' disk full (the Core said so): none until there is room.
+        self.recorders.full.check(crate::full::CLIPS)?;
         let rec = self.recorders.get(&req.recorder).ok_or("no such recorder")?;
         if req.kind == Kind::Image {
             req.frames = 1;
@@ -1009,6 +1050,8 @@ struct Running {
     recorder: String,
     pid: Option<u32>,
     cancelled: bool,
+    /// Stopped by the server (the clips' disk full): failed with this, not taken away.
+    why: Option<String>,
 }
 
 /// How an FFmpeg of a job ended: made, to make again (the Core took the card back), or failed (its
@@ -1114,11 +1157,15 @@ async fn worker(c: Arc<Clips>) {
             tokio::select! { _ = c.wake.notified() => {}, _ = tokio::time::sleep(Duration::from_secs(10)) => {} }
             continue;
         };
-        *c.running.lock().unwrap() = Some(Running { job: job.id.clone(), recorder: job.req.recorder.clone(), pid: None, cancelled: false });
+        *c.running.lock().unwrap() = Some(Running { job: job.id.clone(), recorder: job.req.recorder.clone(), pid: None, cancelled: false, why: None });
         c.set_job(&job.id, |j| j.state = JobState::Running);
-        let result = c.cut(&job).await;
+        // The clips' disk full meanwhile: not cut.
+        let result = match c.recorders.full.check(crate::full::CLIPS) {
+            Ok(()) => c.cut(&job).await,
+            Err(e) => Err(e),
+        };
         let cancelled = c.cancelled(&job.id);
-        *c.running.lock().unwrap() = None;
+        let why = c.running.lock().unwrap().take().and_then(|r| r.why);
         c.recorders.unpin(&job.id);
         match result {
             Ok(clip) => {
@@ -1139,12 +1186,13 @@ async fn worker(c: Arc<Clips>) {
                 c.clips_changed();
             }
             // Cancelled: gone, not failed.
-            Err(_) if cancelled => {
+            Err(_) if cancelled && why.is_none() => {
                 tracing::info!("clip {}: cancelled", job.name);
                 c.jobs.lock().unwrap().retain(|j| j.id != job.id);
                 c.jobs_changed();
             }
             Err(e) => {
+                let e = why.unwrap_or(e);
                 tracing::warn!("clip {}: {e}", job.name);
                 c.set_job(&job.id, |j| {
                     j.gpu_wait = false;
@@ -1426,6 +1474,65 @@ async fn purge(c: Arc<Clips>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Clips without their worker (nothing is cut), over recorders of a source `a`. No Core.
+    fn clips_alone() -> (Arc<Clips>, PathBuf) {
+        std::env::set_var("STRATA_CORE_URL", "http://127.0.0.1:9");
+        let dir = std::env::temp_dir().join(format!("livecut-clips-full-{}", new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("recorders.json"), r#"[{"id": "a", "name": "A", "protocol": "core", "url": "stream-in/a", "enabled": false}]"#).unwrap();
+        let cfg = ServerConfig::default();
+        let events = Events::new(64);
+        let recorders = Manager::start_with(&dir, &cfg, events.clone(), Default::default());
+        let c = Arc::new(Clips {
+            data_dir: dir.clone(),
+            dir: Mutex::new(cfg.clips_dir(&dir)),
+            events,
+            recorders,
+            clips: Mutex::new(Vec::new()),
+            jobs: Mutex::new(Vec::new()),
+            wake: Notify::new(),
+            running: Mutex::new(None),
+            stop: Notify::new(),
+            keep_days: 0.into(),
+            made: std::sync::OnceLock::new(),
+            gone: std::sync::OnceLock::new(),
+        });
+        (c, dir)
+    }
+
+    fn waiting_job(id: &str) -> Job {
+        let req = ClipRequest { recorder: "a".into(), run: "r".into(), t: 0.0, frames: 25, ..Default::default() };
+        Job { id: id.into(), name: id.into(), recorder: "a".into(), state: JobState::Queued, progress: 0.0, message: String::new(), clip: None, gpu_wait: false, kind: Kind::Video, recorder_name: "A".into(), start: 0, frames: 25, fps_num: 25, fps_den: 1, created_at: 0, req, by: String::new(), by_id: "u".into(), ended: None }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_full_disk_stops_the_extractions_and_lets_none_start() {
+        let (c, dir) = clips_alone();
+        c.jobs.lock().unwrap().extend([waiting_job("q"), waiting_job("r")]);
+        // The one being cut.
+        c.jobs.lock().unwrap()[1].state = JobState::Running;
+        *c.running.lock().unwrap() = Some(Running { job: "r".into(), recorder: "a".into(), pid: None, cancelled: false, why: None });
+
+        assert!(c.set_full(true));
+        {
+            let jobs = c.jobs.lock().unwrap();
+            assert_eq!((jobs[0].state, jobs[0].message.as_str()), (JobState::Error, crate::full::DISK_FULL));
+        }
+        let r = c.running.lock().unwrap().as_ref().map(|r| (r.cancelled, r.why.clone()));
+        assert_eq!(r, Some((true, Some(crate::full::DISK_FULL.to_string()))));
+        let ask = || c.queue(ClipRequest { recorder: "a".into(), run: "r".into(), t: 0.0, frames: 25, ..Default::default() }, "U", "u", None);
+        assert_eq!(ask().err().as_deref(), Some(crate::full::DISK_FULL));
+        // Said again: nothing changes.
+        assert!(!c.set_full(true));
+
+        // No longer full: nothing starts again by itself; asked again, it is no longer "disk full".
+        assert!(c.set_full(false));
+        assert_eq!(c.jobs.lock().unwrap()[0].state, JobState::Error);
+        assert_ne!(ask().err().as_deref(), Some(crate::full::DISK_FULL));
+        c.recorders.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn a_clip_as_a_mos_object() {

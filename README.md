@@ -66,6 +66,13 @@ dossier de données (`STRATA_APP_DATA`), l'API du Core (`STRATA_CORE_URL`), le d
 bibliothèque MXL (`STRATA_MXL_DOMAIN`, `STRATA_MXL_LIB`). Il faut FFmpeg sur le serveur (et yt-dlp
 pour YouTube, Chrome, Xvfb et PulseAudio pour les pages web).
 
+Disque plein : ses deux espaces (`loops`, `clips`) déclarent `full = "/strata/storage/full"`.
+Quand le Core dit l'un plein (et au démarrage, par `storage.<id>.full` de `runtime`), LiveCut
+arrête d'y écrire : REC coupé comme par un opérateur (ce qui est enregistré reste), créneaux
+programmés en cours arrêtés, extractions en cours ou en attente en échec « Disque plein » ; rien
+n'y démarre (« disk full ») et rien n'est effacé pour faire de la place. Plus plein : tout est de
+nouveau permis, rien ne repart de soi-même.
+
 Une release : `livecut-<version>-linux-x86_64.tar.gz` (`bin/strata-livecut`, la fiche), avec
 `release.json` et `SHA256SUMS` ; le Core l'installe depuis sa Bibliothèque.
 

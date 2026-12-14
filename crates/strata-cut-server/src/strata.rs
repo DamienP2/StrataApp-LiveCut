@@ -22,6 +22,7 @@ pub fn routes() -> Router<Shared> {
     Router::new()
         .route("/strata/settings", get(get_settings).put(put_settings))
         .route("/strata/changed", post(changed))
+        .route("/strata/storage/full", post(storage_full))
         .route("/strata/mos/objects", get(mos_objects))
 }
 
@@ -43,6 +44,32 @@ async fn changed(State(s): State<Shared>) -> StatusCode {
     // se reconnectent, et reçoivent les droits du moment de chacun sans être rechargées.
     crate::ws::reconnect_all(&s.events);
     StatusCode::NO_CONTENT
+}
+
+/// `POST /strata/storage/full`: the Core says a space's disk full, or no longer (again each minute
+/// while it is: the same said again changes nothing). Like `/strata/changed`, only the Core, on
+/// this machine, reaches it.
+#[derive(Deserialize)]
+struct FullSaid {
+    space: String,
+    full: bool,
+    #[serde(default)]
+    dir: String,
+    #[serde(default)]
+    free: u64,
+    #[serde(default)]
+    total: u64,
+}
+
+async fn storage_full(State(s): State<Shared>, Json(b): Json<FullSaid>) -> ApiResult<StatusCode> {
+    if !crate::full::SPACES.contains(&b.space.as_str()) {
+        return Err((StatusCode::NOT_FOUND, "no such space".into()));
+    }
+    if b.full && !s.recorders.full.is(&b.space) {
+        tracing::warn!("the Core says the disk of {} is full ({}: {} GB free of {})", b.space, b.dir, b.free >> 30, b.total >> 30);
+    }
+    blocking(move || s.set_full(&b.space, b.full)).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// The words, in the admin's language.

@@ -18,6 +18,7 @@ mod clips;
 mod config;
 mod core;
 mod engine;
+mod full;
 mod gpu;
 mod groups;
 mod guard;
@@ -309,7 +310,14 @@ pub async fn serve(args: RunArgs, stop_rx: watch::Receiver<bool>) -> anyhow::Res
                 if last.elapsed() >= std::time::Duration::from_secs(60) || core::runtime_changed() {
                     last = Instant::now();
                     let before = core::runtime().map(|r| format!("{:?}", r));
-                    let after = tokio::task::spawn_blocking(core::refresh_runtime).await.ok().flatten().map(|r| format!("{:?}", r));
+                    let now = tokio::task::spawn_blocking(core::refresh_runtime).await.ok().flatten();
+                    // The spaces full: as the Core says them now.
+                    if let Some(r) = &now {
+                        let (recs, clips) = (recs.clone(), clips2.clone());
+                        let r = r.clone();
+                        let _ = tokio::task::spawn_blocking(move || full::apply_runtime(&recs, &clips, &r)).await;
+                    }
+                    let after = now.map(|r| format!("{:?}", r));
                     if before != after {
                         let cfg = config::ServerConfig::load(&dir2);
                         recs.set_config(&cfg);

@@ -184,6 +184,7 @@ async fn create(State(s): State<Shared>, CurrentUser(me): CurrentUser, Query(q):
     }
     // Recording at once: is there room for it?
     if c.enabled {
+        s.recorders.full.check(crate::full::LOOPS).map_err(bad)?;
         crate::limits::check(&s, &crate::limits::recording(&c))?;
     }
     s.recorders.create(c).map(Json).map_err(bad)
@@ -270,6 +271,8 @@ async fn set_recording(State(s): State<Shared>, CurrentUser(me): CurrentUser, Ur
         "continuous" => {
             require(me.can("control.rec.start"))?;
             if !was.enabled {
+                // The loops' disk full (the Core said so): no REC until there is room.
+                s.recorders.full.check(crate::full::LOOPS).map_err(bad)?;
                 c.rec_by = me.id.clone();
             }
         }

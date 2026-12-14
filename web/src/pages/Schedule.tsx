@@ -303,6 +303,7 @@ function SlotModal({ slot, initial, recorders, preset, names, timezone, admin, o
   const mayRun = can.has(user, 'control.rec.start');
   const continuous = !slot && mayRun && mode === 'continuous';
   const free = recorders.filter((r) => !r.enabled);
+  const full = useApp((st) => st.full.includes('loops'));
   const save = async () => {
     setBusy(true);
     try {
@@ -439,10 +440,10 @@ function SlotModal({ slot, initial, recorders, preset, names, timezone, admin, o
           <button type="button" className="btn" onClick={onClose}>
             {t('Cancel')}
           </button>
-          <button type="submit" className="btn primary" disabled={!admin || busy || !s.recorder || (continuous ? !free.some((r) => r.id === s.recorder) : (repeated && s.days.length === 0) || s.start === s.end)}>
+          <button type="submit" className="btn primary" disabled={!admin || busy || !s.recorder || (continuous ? full || !free.some((r) => r.id === s.recorder) : (repeated && s.days.length === 0) || s.start === s.end)}>
             {continuous ? (
               <>
-                <span className="sc-rec" /> {t('Start recording')}
+                <span className="sc-rec" /> {full ? t('Disk full') : t('Start recording')}
               </>
             ) : slot ? t('Save') : (
               <>
@@ -542,6 +543,7 @@ const recMode = (r: Recorder): RecMode => (r.enabled ? 'continuous' : r.slotsOff
  * and name, and (as the role allows) REC | OFF: record it all the time, or stop. */
 function SourceHead({ rec, canRec, mayStop, selected, twice, onSelect, onMenu }: { rec: Recorder; canRec: boolean; mayStop: (r: Recorder) => boolean; selected: boolean; twice: boolean; onSelect: () => void; onMenu: (e: React.MouseEvent) => void }) {
   const st = useApp((s) => s.status[rec.id]);
+  const full = useApp((s) => s.full.includes('loops'));
   const [busy, setBusy] = useState(false);
   const setMode = async (mode: 'slots') => {
     if (mode === 'slots' && !(await confirmDialog({ title: t('Stop recording “{name}”?', { name: rec.name }), message: t('What it recorded stays in its loop.'), confirm: t('Stop'), danger: true }))) return;
@@ -585,13 +587,14 @@ function SourceHead({ rec, canRec, mayStop, selected, twice, onSelect, onMenu }:
             type="button"
             className={`rec ${rec.enabled ? 'on' : ''}`}
             aria-pressed={rec.enabled}
-            disabled={busy || (rec.enabled && !canRec)}
-            data-tip={rec.enabled ? (canRec ? t('Loop of {h} h: change it without stopping', { h: rec.loopHours }) : t('Loop of {h} h', { h: rec.loopHours })) : t('Record all the time: choose the loop')}
-            onClick={(e) => (!rec.enabled || canRec) && recWithLoop(e, rec, (st?.measured ?? 0) / 1e6)}
+            disabled={busy || (rec.enabled && !canRec) || (full && !rec.enabled)}
+            data-tip={full && !rec.enabled ? undefined : rec.enabled ? (canRec ? t('Loop of {h} h: change it without stopping', { h: rec.loopHours }) : t('Loop of {h} h', { h: rec.loopHours })) : t('Record all the time: choose the loop')}
+            onClick={(e) => (!rec.enabled || canRec) && !(full && !rec.enabled) && recWithLoop(e, rec, (st?.measured ?? 0) / 1e6)}
           >
             <i className="dot" />
             REC
             {rec.enabled && <small className="rec-loop">{rec.loopHours} h</small>}
+            {full && !rec.enabled && <small className="rec-full">{t('Disk full')}</small>}
           </button>
           <button type="button" className={`off ${rec.enabled ? '' : 'on'}`} aria-pressed={!rec.enabled} disabled={busy} data-tip={rec.enabled ? t('Stop recording all the time') : undefined} onClick={() => rec.enabled && void setMode('slots')}>
             <i className="sq" />

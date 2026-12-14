@@ -899,6 +899,11 @@ pub struct Manager {
     /// What each recorder's programmed slots recorded (server times, ms): kept longer than the
     /// loop (`Limits::programmed_keep_days`).
     programmed: Mutex<std::collections::HashMap<String, Vec<(f64, f64)>>>,
+    /// The spaces the Core says full (`crate::full`): nothing is recorded in the loops' meanwhile.
+    pub full: crate::full::Full,
+    /// The programmed slots on when the loops' disk was full, by recorder: their end (server
+    /// ms). Not started again when there is room before it (nothing starts again by itself).
+    held: Mutex<std::collections::HashMap<String, i64>>,
 }
 
 /// A source of the Core taken here: what the server receives, with a picture (SDI inputs, ST 2110,
@@ -910,6 +915,11 @@ fn wanted(s: &crate::core::Source, own: &str) -> bool {
 
 impl Manager {
     pub fn start(data_dir: &Path, cfg: &ServerConfig, events: Events) -> Arc<Self> {
+        // Full when LiveCut starts (what the Core set): it starts so.
+        Self::start_with(data_dir, cfg, events, crate::full::Full::from_runtime(crate::core::runtime().as_deref()))
+    }
+
+    pub(crate) fn start_with(data_dir: &Path, cfg: &ServerConfig, events: Events, full: crate::full::Full) -> Arc<Self> {
         let m = Arc::new(Manager {
             udp_dropped: Mutex::new(udp_dropped()),
             nic_dropped: Mutex::new(nic_dropped()),
@@ -935,12 +945,25 @@ impl Manager {
             tz: Mutex::new(jiff::tz::TimeZone::get(&cfg.timezone).unwrap_or(jiff::tz::TimeZone::UTC)),
             unsaved: false.into(),
             programmed: Mutex::new(crate::paths::read_json(&data_dir.join("programmed.json")).unwrap_or_default()),
+            full,
+            held: Mutex::new(Default::default()),
         });
         web::keep_updated(data_dir.to_path_buf());
         let list: Vec<RecorderConfig> = crate::paths::read_json(&m.config_path()).unwrap_or_default();
+        let full = m.full.is(crate::full::LOOPS);
+        let mut stopped = false;
         for mut c in list {
             c.normalize();
+            // The loops' disk full: no recording starts, as if stopped by an operator.
+            if full && c.enabled {
+                tracing::warn!("{}: the loops' disk is full: not recorded", c.name);
+                c.enabled = false;
+                stopped = true;
+            }
             m.add(c);
+        }
+        if stopped {
+            let _ = m.save();
         }
         // Live state for the clients, and the loop trimmed.
         let weak = Arc::downgrade(&m);
@@ -1144,7 +1167,8 @@ impl Manager {
         let current = self.recordings_dir();
         let used = self.loops_bytes();
         let quota_need = if lim.loops_max > 0 { used.saturating_sub(lim.loops_max) } else { 0 };
-        let disk_need = disk_space(&current).map(|(total, free)| lim.min_free(&current, total).saturating_sub(free)).unwrap_or(0);
+        // The disk full (the Core said so): nothing is deleted to make room there.
+        let disk_need = if self.full.is(crate::full::LOOPS) { 0 } else { disk_space(&current).map(|(total, free)| lim.min_free(&current, total).saturating_sub(free)).unwrap_or(0) };
         let need = quota_need.max(disk_need);
         if need == 0 {
             return;
@@ -1392,7 +1416,58 @@ impl Manager {
             }
         }
         let tz = self.tz();
-        self.schedules.active(id, &tz, now).is_some() || self.schedules.active(id, &tz, now + PREROLL_MS).is_some()
+        let on = self.schedules.active(id, &tz, now).map(|(_, _, end)| end);
+        if on.is_none() && self.schedules.active(id, &tz, now + PREROLL_MS).is_none() {
+            return false;
+        }
+        let mut held = self.held.lock().unwrap();
+        // The loops' disk full: no slot records; the one on now does not start again before its end.
+        if self.full.is(crate::full::LOOPS) {
+            if let Some(end) = on {
+                held.insert(id.to_string(), end);
+            }
+            return false;
+        }
+        match held.get(id) {
+            Some(&end) if now < end => false,
+            _ => {
+                held.remove(id);
+                true
+            }
+        }
+    }
+
+    /// The Core says the loops' disk full, or no longer: full, every recording stops as an operator
+    /// stops it (REC off: what it recorded stays, its files closed), the programmed slots on now
+    /// too, and none starts until there is room; no longer full, nothing starts again by itself.
+    /// Whether it changed (said again: nothing).
+    pub fn set_loops_full(&self, full: bool) -> bool {
+        if !self.full.set(crate::full::LOOPS, full) {
+            return false;
+        }
+        if !full {
+            tracing::info!("the loops' disk is no longer full: recording may start again");
+            return true;
+        }
+        let mut stopped = Vec::new();
+        for r in self.recs() {
+            let mut c = r.config();
+            if c.enabled {
+                c.enabled = false;
+                stopped.push(c.name.clone());
+                r.cfg.send_replace(c);
+            }
+            // A recorder waiting for its slot looks again (none starts).
+            r.wake.notify_one();
+        }
+        if stopped.is_empty() {
+            tracing::warn!("the loops' disk is full: no recording starts until there is room");
+        } else {
+            tracing::warn!("the loops' disk is full: recording stopped ({})", stopped.join(", "));
+            let _ = self.save();
+            self.list_changed();
+        }
+        true
     }
 
     /// Refuses a recorder whose full loop does not fit (only when the change asks for more space).
@@ -1561,9 +1636,21 @@ impl Manager {
             c.cookies.clear();
         }
         self.check(&c)?;
+        if c.enabled {
+            self.full.check(crate::full::LOOPS)?;
+        }
         self.check_space(&c)?;
         let v = c.public();
-        self.add(c);
+        // Recording at once: not while the loops' disk is full.
+        let enabled = c.enabled;
+        let add = || {
+            self.add(c);
+        };
+        if enabled {
+            self.full.unless(crate::full::LOOPS, add)?;
+        } else {
+            add();
+        }
         // Clients learn the change even if the disk refuses the file.
         let saved = self.save();
         self.list_changed();
@@ -1583,10 +1670,22 @@ impl Manager {
             c.cookies = old.cookies.clone();
         }
         self.check(&c)?;
+        if c.enabled && !old.enabled {
+            self.full.check(crate::full::LOOPS)?;
+        }
         self.check_space(&c)?;
         let v = c.public();
         if c != old {
-            rec.cfg.send_replace(c); // the supervisor restarts FFmpeg if the source changed
+            // REC pressed: not while the loops' disk is full.
+            let starts = c.enabled && !old.enabled;
+            let send = || {
+                rec.cfg.send_replace(c); // the supervisor restarts FFmpeg if the source changed
+            };
+            if starts {
+                self.full.unless(crate::full::LOOPS, send)?;
+            } else {
+                send();
+            }
             let saved = self.save();
             self.list_changed();
             saved.map_err(|e| e.to_string())?;
@@ -1599,7 +1698,8 @@ impl Manager {
         self.recs.lock().unwrap().retain(|r| r.id != id);
         let saved = self.save();
         self.list_changed();
-        let _ = rec.stop.send(true);
+        // Kept even before its supervisor listens (one just made).
+        rec.stop.send_replace(true);
         let task = rec.task.lock().unwrap().take();
         if let Some(t) = task {
             let _ = t.await;
@@ -1629,7 +1729,7 @@ impl Manager {
     pub async fn shutdown(&self) {
         let recs = self.recs();
         for r in &recs {
-            let _ = r.stop.send(true);
+            r.stop.send_replace(true);
         }
         for r in recs {
             let task = r.task.lock().unwrap().take();
@@ -1918,6 +2018,91 @@ mod tests {
         assert_eq!(system_reserve(Path::new("/"), 100_000_000_000), 10 << 30);
         assert_eq!(system_reserve(Path::new("/"), 16_000_000_000), 4_000_000_000);
     }
+
+    /// A test's data folder, its recorders: `a` records all the time, `b` by its slots. No Core.
+    fn full_dir() -> PathBuf {
+        // No Core here: what asks it is refused at once.
+        std::env::set_var("STRATA_CORE_URL", "http://127.0.0.1:9");
+        let dir = std::env::temp_dir().join(format!("livecut-full-{}", crate::api::new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let recs = [
+            core_rec(r#"{"id": "a", "name": "A", "protocol": "core", "url": "stream-in/a", "enabled": true, "loopHours": 1, "bitrate": 5}"#),
+            core_rec(r#"{"id": "b", "name": "B", "protocol": "core", "url": "stream-in/b", "enabled": false, "loopHours": 1, "bitrate": 5}"#),
+        ];
+        std::fs::write(dir.join("recorders.json"), serde_json::to_string(&recs).unwrap()).unwrap();
+        dir
+    }
+
+    fn saved_enabled(dir: &Path, id: &str) -> bool {
+        let list: Vec<RecorderConfig> = serde_json::from_slice(&std::fs::read(dir.join("recorders.json")).unwrap()).unwrap();
+        list.iter().find(|c| c.id == id).unwrap().enabled
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_full_disk_stops_the_recordings_and_lets_none_start() {
+        let dir = full_dir();
+        let m = Manager::start_with(&dir, &ServerConfig::default(), Events::new(64), Default::default());
+        let a = m.get("a").unwrap();
+        assert!(a.config().enabled);
+        // `b` has a slot on now: it records.
+        let tz = m.tz();
+        let now = now_ms();
+        let hm = |ms: i64| jiff::Timestamp::from_millisecond(ms).unwrap().to_zoned(tz.clone()).strftime("%H:%M").to_string();
+        let slot = schedule::Slot { id: String::new(), recorder: "b".into(), name: "JT".into(), date: String::new(), days: (1..=7).collect(), start: hm(now - 3_600_000), end: hm(now + 3_600_000), enabled: true, by: String::new() };
+        m.schedules.put(slot, |_| Ok(())).unwrap();
+        let end = m.schedules.active("b", &tz, now).unwrap().2;
+        assert!(m.wants("b", now));
+
+        // Full: REC off as an operator does it (saved), the slot no longer records.
+        assert!(m.set_loops_full(true));
+        assert!(!a.config().enabled && !saved_enabled(&dir, "a"));
+        assert!(!m.wants("b", now_ms()));
+        assert_eq!(m.held.lock().unwrap().get("b"), Some(&end));
+        // Its supervisor stops: what it recorded stays, nothing more is written.
+        let t0 = std::time::Instant::now();
+        while a.state() != State::Off && t0.elapsed() < Duration::from_secs(20) {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert_eq!(a.state(), State::Off);
+        // No REC while full, nor a new source recording at once.
+        let mut on = a.config();
+        on.enabled = true;
+        assert_eq!(m.update("a", on.clone()), Err(crate::full::DISK_FULL.to_string()));
+        let mut new = on.clone();
+        new.id = String::new();
+        assert_eq!(m.create(new).err().as_deref(), Some(crate::full::DISK_FULL));
+        // A change that does not record is still taken.
+        let mut renamed = a.config();
+        renamed.name = "A2".into();
+        assert!(m.update("a", renamed).is_ok());
+
+        // Said again each minute: nothing changes.
+        assert!(!m.set_loops_full(true));
+        assert!(!a.config().enabled);
+
+        // No longer full: REC allowed again, nothing started by itself (not the slot on now either).
+        assert!(m.set_loops_full(false));
+        assert!(!m.set_loops_full(false));
+        assert!(!a.config().enabled);
+        assert!(!m.wants("b", now_ms()));
+        assert_ne!(m.update("a", on).err().as_deref(), Some(crate::full::DISK_FULL));
+        m.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn started_while_full_nothing_records() {
+        let dir = full_dir();
+        let full = crate::full::Full::default();
+        full.set(crate::full::LOOPS, true);
+        let m = Manager::start_with(&dir, &ServerConfig::default(), Events::new(64), full);
+        assert!(!m.get("a").unwrap().config().enabled);
+        assert!(!saved_enabled(&dir, "a"));
+        assert!(m.full.is(crate::full::LOOPS));
+        m.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
 }
 
 /// What the witness of a multicast source says of ten minutes: what arrived on the network card

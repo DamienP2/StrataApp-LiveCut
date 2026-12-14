@@ -570,6 +570,7 @@ function Editor({ rec }: { rec: Recorder }) {
   const sendTo = sendToPref.filter((id) => places?.some((p) => p.id === id && (p.extract ?? p.usable)));
   const format = formats[kind] ?? DEFAULT_FORMAT[kind];
   const free = useClipsFree();
+  const clipsFull = useApp((s) => s.full.includes('clips'));
   const recSt = useApp((s) => s.status[rec.id]);
   const basis = { seconds: kind === 'image' ? 0 : frames / fps, bps: recSt?.bitrate || recSt?.measured || (rec.bitrate || 8) * 1e6, media: run?.media ?? recSt?.media ?? null };
   const weight = weightOf(kind, format, basis, free);
@@ -622,7 +623,7 @@ function Editor({ rec }: { rec: Recorder }) {
     setExtracting(true);
   }
   const extractNow = async () => {
-    if (canCut && (await cut())) setExtracting(false);
+    if (canCut && !clipsFull && (await cut())) setExtracting(false);
   };
 
   const typed = (text: string, set: (m: Mark | null) => void) => {
@@ -794,8 +795,8 @@ function Editor({ rec }: { rec: Recorder }) {
               <button type="button" className="btn" onClick={() => setExtracting(false)}>
                 {t('Cancel')}
               </button>
-              <button type="button" className="btn primary" disabled={!canCut} onClick={() => void extractNow()}>
-                <Scissors size={14} /> {t('Extract')}
+              <button type="button" className="btn primary" disabled={!canCut || clipsFull} onClick={() => void extractNow()}>
+                <Scissors size={14} /> {clipsFull ? t('Disk full') : t('Extract')}
               </button>
             </>
           }

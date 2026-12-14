@@ -71,6 +71,8 @@ export const business: Record<string, string> = {
   'this extraction did not fail': 'Cette extraction n’a pas échoué.',
   'job|Retry': 'Réessayer',
   'the disk of the clips is full': 'Le disque des extraits est plein.',
+  'disk full': 'Disque plein.',
+  'Disk full': 'Disque plein',
 
   Free: 'Libre',
   Disks: 'Disques',

@@ -1,13 +1,13 @@
 id = "livecut"
 name = "Strata LiveCut"
-version = "0.1.0"
+version = "0.1.1"
 icon = "scissors"
 port = 8101
 access = "/strata/access"
 settings = "/strata/settings"
 
 [requires]
-core = ">=0.5.28, <1"
+core = ">=0.5.145, <1"
 
 [run]
 command = "bin/strata-livecut"
@@ -17,12 +17,14 @@ id = "loops"
 name = "Enregistrements"
 description = "Les boucles des sources et ce que les enregistrements programmés ont gardé. Au-delà de la limite, les plus anciens enregistrements partent en premier."
 local = true
+full = "/strata/storage/full"
 
 [[storage]]
 id = "clips"
 name = "Clips"
 description = "Les clips fabriqués. Au-delà de la limite, plus aucun clip ne peut être créé tant que d'autres ne sont pas supprimés."
 local = true
+full = "/strata/storage/full"
 
 [sends]
 name = "Envois de clips"

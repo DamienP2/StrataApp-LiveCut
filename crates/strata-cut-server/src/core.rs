@@ -409,6 +409,8 @@ impl Core {
 pub struct Space {
     pub dir: String,
     pub limit: u64,
+    /// Its disk full: LiveCut writes nothing there (`crate::full`).
+    pub full: bool,
 }
 
 /// Un serveur de stockage du Core vers lequel LiveCut peut envoyer.
