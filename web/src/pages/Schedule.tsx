@@ -564,7 +564,7 @@ function SourceHead({ rec, canRec, mayStop, selected, twice, onSelect, onMenu }:
     <div className={`sc-cal-name sc-cal-src ${selected ? 'sel' : ''}`} onClick={onSelect} onContextMenu={onMenu}>
       <div className="sc-cal-pic">
         {pic.src ? <img src={pic.src} alt="" onLoad={pic.onLoad} onError={pic.onError} /> : <div className="sc-pic lost" />}
-        {!recording && !rec.enabled && state !== 'starting' && <span className="sc-pic-off">OFF</span>}
+        {st?.noLoop ? <span className="sc-pic-off">{t('Disk full')}</span> : !recording && !rec.enabled && state !== 'starting' && <span className="sc-pic-off">OFF</span>}
         {recording && <ContentFlags st={st} compact />}
         {receiving(st) ? (
           <Receiving compact off={st?.disconnected} />

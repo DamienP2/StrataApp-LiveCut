@@ -70,8 +70,11 @@ Disque plein : ses deux espaces (`loops`, `clips`) déclarent `full = "/strata/s
 Quand le Core dit l'un plein (et au démarrage, par `storage.<id>.full` de `runtime`), LiveCut
 arrête d'y écrire : REC coupé comme par un opérateur (ce qui est enregistré reste), créneaux
 programmés en cours arrêtés, extractions en cours ou en attente en échec « Disque plein » ; rien
-n'y démarre (« disk full ») et rien n'est effacé pour faire de la place. Plus plein : tout est de
-nouveau permis, rien ne repart de soi-même.
+n'y démarre (« disk full ») et rien n'est effacé pour faire de la place. Une source envoyée en
+direct reste reçue pour ses lives (ils lisent la copie du flux reçu, jamais la boucle) sans rien
+écrire : sa boucle s'arrête (fichiers fermés), le direct continue ; la mire que le Streamer montre
+(son lecteur lit la boucle) s'arrête. Plus plein : tout est de nouveau permis, rien ne repart de
+soi-même (la boucle d'une source en direct reprend au prochain REC ou créneau).
 
 Une release : `livecut-<version>-linux-x86_64.tar.gz` (`bin/strata-livecut`, la fiche), avec
 `release.json` et `SHA256SUMS` ; le Core l'installe depuis sa Bibliothèque.

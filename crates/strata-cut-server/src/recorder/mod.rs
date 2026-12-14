@@ -404,6 +404,8 @@ pub struct Status {
     pub settling: bool,
     /// A 2110 receiver of the Core that the NMOS controller has disconnected: « not connected ».
     pub disconnected: bool,
+    /// Received for its lives only, its loop not written: the loops' disk is full.
+    pub no_loop: bool,
 }
 
 /// What the preview sees in the picture and hears in the sound: since when (server time, ms).
@@ -1297,7 +1299,7 @@ impl Manager {
         let extra_audio = runs.iter().rev().find_map(|r| r.meta.media.as_ref()).map(|m| m.audio_tracks.saturating_sub(1).min(PREVIEW_EXTRA)).unwrap_or(0);
         let rec = Arc::new(Rec {
             id: c.id.clone(),
-            status: Mutex::new(Status { id: c.id.clone(), state: State::Off, since: now_ms(), message: String::new(), media: None, bitrate: 0, oldest: None, newest: None, bytes: 0, loop_from: None, loop_bytes: 0, space_limited: false, measured: 0, on_air: None, next: None, slot: None, next_slot: None, lost: 0, damaged: 0, preview_lag: 0, preview_dropped: false, black_since: None, frozen_since: None, silent_since: None, settling: false, disconnected: false }),
+            status: Mutex::new(Status { id: c.id.clone(), state: State::Off, since: now_ms(), message: String::new(), media: None, bitrate: 0, oldest: None, newest: None, bytes: 0, loop_from: None, loop_bytes: 0, space_limited: false, measured: 0, on_air: None, next: None, slot: None, next_slot: None, lost: 0, damaged: 0, preview_lag: 0, preview_dropped: false, black_since: None, frozen_since: None, silent_since: None, settling: false, disconnected: false, no_loop: false }),
             cfg: watch::channel(c).0,
             runs: RwLock::new(runs),
             stop: watch::channel(false).0,
@@ -1402,18 +1404,26 @@ impl Manager {
 
     /// A stopped recorder records during its slots, from a little before (the connection takes time).
     /// Received now: a stream sends it somewhere, or one of its slots (unless it is not recorded).
+    /// The loops' disk full: received only for its lives (nothing written, see `run::record_once`).
     pub fn wants(&self, id: &str, now: i64) -> bool {
         if let Some(r) = self.get(id) {
             if r.streams.load(std::sync::atomic::Ordering::Relaxed) > 0 {
                 return true;
             }
-            // A test pattern: while the Streamer shows it.
+            // A test pattern: while the Streamer shows it (its player reads the loop: not while
+            // the loops' disk is full).
             if r.config().protocol == Protocol::Pattern {
-                return now - r.demand.load(std::sync::atomic::Ordering::Relaxed) < DEMAND_MS;
+                return !self.full.is(crate::full::LOOPS) && now - r.demand.load(std::sync::atomic::Ordering::Relaxed) < DEMAND_MS;
             }
-            if r.config().slots_off {
-                return false;
-            }
+        }
+        self.wants_slot(id, now)
+    }
+
+    /// One of its slots records now (or in a minute), unless it is not recorded or the loops'
+    /// disk is full (the slot on then is not started again before its end).
+    pub fn wants_slot(&self, id: &str, now: i64) -> bool {
+        if self.get(id).is_some_and(|r| r.config().slots_off) {
+            return false;
         }
         let tz = self.tz();
         let on = self.schedules.active(id, &tz, now).map(|(_, _, end)| end);
@@ -2086,6 +2096,106 @@ mod tests {
         assert!(!a.config().enabled);
         assert!(!m.wants("b", now_ms()));
         assert_ne!(m.update("a", on).err().as_deref(), Some(crate::full::DISK_FULL));
+        m.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_full_disk_keeps_the_lives_on_air_without_writing() {
+        let dir = full_dir();
+        let m = Manager::start_with(&dir, &ServerConfig::default(), Events::new(64), Default::default());
+        let b = m.get("b").unwrap();
+        // `b` is sent live (a destination of Restream): received, whatever its programme.
+        b.streams.store(1, std::sync::atomic::Ordering::Relaxed);
+        assert!(m.wants("b", now_ms()));
+        assert!(m.set_loops_full(true));
+        // Full: still received for its live (the receiver then writes nothing: `run::receiver_args`).
+        assert!(m.wants("b", now_ms()));
+        assert!(!m.wants_slot("b", now_ms()));
+        // The live ended: no longer received.
+        b.streams.store(0, std::sync::atomic::Ordering::Relaxed);
+        assert!(!m.wants("b", now_ms()));
+        // What reads the loop (the Streamer's player of a test pattern) stops: not received.
+        let mut p = core_rec(r#"{"id": "p", "name": "P", "protocol": "pattern", "videoMode": "720p50", "bitrate": 5}"#);
+        p.id = String::new();
+        let p = m.create(p).unwrap()["id"].as_str().unwrap().to_string();
+        m.demand(&p).unwrap();
+        assert!(!m.wants(&p, now_ms()));
+        // No longer full: nothing starts again by itself; asked again, it is made.
+        assert!(m.set_loops_full(false));
+        assert!(!m.wants("b", now_ms()));
+        assert!(m.wants(&p, now_ms()));
+        m.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Waits (40 s at most) for `f`.
+    async fn until(f: impl Fn() -> bool) -> bool {
+        let t0 = std::time::Instant::now();
+        while !f() {
+            if t0.elapsed() > Duration::from_secs(40) {
+                return false;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        true
+    }
+
+    /// For real, with FFmpeg (skipped without it): a test pattern sent live is recorded; the disk
+    /// full, its loop stops (its files closed, readable) and nothing more is written, while the
+    /// live goes on getting the stream; room again, nothing starts writing by itself.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_live_stays_on_air_while_its_loop_stops() {
+        if std::process::Command::new(ffmpeg_path()).arg("-version").output().is_err() {
+            return;
+        }
+        let dir = full_dir();
+        let m = Manager::start_with(&dir, &ServerConfig::default(), Events::new(64), Default::default());
+        let mut p = core_rec(r#"{"id": "", "name": "P", "protocol": "pattern", "videoMode": "576i50", "bitrate": 2}"#);
+        p.id = String::new();
+        let id = m.create(p).unwrap()["id"].as_str().unwrap().to_string();
+        let rec = m.get(&id).unwrap();
+        // The live: a copy of the stream as received (`Rec::taps`), as Restream's decoder reads it.
+        let tap = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        tap.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        rec.taps.lock().unwrap().push((1, tap.local_addr().unwrap().port()));
+        rec.streams.store(1, std::sync::atomic::Ordering::Relaxed);
+        rec.wake.notify_one();
+        let gets = |tap: &std::net::UdpSocket| {
+            let mut buf = [0u8; 2048];
+            // What came before is passed over.
+            tap.set_nonblocking(true).unwrap();
+            while tap.recv(&mut buf).is_ok() {}
+            tap.set_nonblocking(false).unwrap();
+            tap.recv(&mut buf).is_ok()
+        };
+        assert!(until(|| rec.runs.read().unwrap().iter().any(|r| r.master.len() >= 2)).await, "recorded");
+        assert!(gets(&tap));
+
+        assert!(m.set_loops_full(true));
+        assert!(until(|| rec.status.lock().unwrap().no_loop && rec.runs.read().unwrap().iter().all(|r| !r.live)).await, "the loop stopped");
+        // Its files closed, readable, in its index.
+        let last = {
+            let runs = rec.runs.read().unwrap();
+            let r = runs.last().unwrap();
+            r.master_path(r.master.back().unwrap().n)
+        };
+        assert!(run::probe(&m.ffmpeg, &last).is_some_and(|i| i.width > 0));
+        // The live still gets the stream; nothing more is written.
+        assert!(gets(&tap));
+        let loops = m.recordings_dir().join(&id);
+        let size = dir_size(&loops);
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        assert_eq!(dir_size(&loops), size);
+        assert!(gets(&tap));
+
+        // Room again: the live goes on, the loop does not start again by itself.
+        assert!(m.set_loops_full(false));
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        assert!(rec.status.lock().unwrap().no_loop);
+        assert_eq!(dir_size(&loops), size);
+        assert!(gets(&tap));
+        rec.streams.store(0, std::sync::atomic::Ordering::Relaxed);
         m.shutdown().await;
         let _ = std::fs::remove_dir_all(&dir);
     }

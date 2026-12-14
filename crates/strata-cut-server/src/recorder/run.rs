@@ -77,7 +77,9 @@ pub async fn supervise(m: Arc<Manager>, rec: Arc<Rec>) {
         if matches!(rec.state(), State::Off | State::Waiting) {
             rec.set_state(State::Starting, "");
         }
-        match record_once(&m, &rec, &cfg, &mut cfg_rx, &mut stop_rx).await {
+        // The loops' disk full: received for its lives only, nothing written (`record_once`).
+        let disk = !m.full.is(crate::full::LOOPS);
+        match record_once(&m, &rec, &cfg, &mut cfg_rx, &mut stop_rx, disk).await {
             Outcome::Restart => {
                 rec.no_audio.store(false, Ordering::Relaxed);
                 failures = 0;
@@ -260,8 +262,8 @@ pub(crate) fn redact(text: &str, cfg: &RecorderConfig) -> String {
 /// `epg`: the guide's stream, written raw on FFmpeg's output.
 /// `program`: the only program read (HLS: the variant of the quality chosen, see `super::hls`).
 /// `empty`: the input's streams left out (sending nothing, FFmpeg cannot copy them).
-pub fn receiver_args(input: Vec<String>, run_dir: &Path, describe: bool, epg: Option<&str>, preview_port: u16, program: Option<usize>, empty: &[u32]) -> Vec<String> {
-    let d = |p: &str| run_dir.join(p).to_string_lossy().into_owned();
+/// `run_dir` None: nothing written (the loops' disk full): only the copy, for the lives.
+pub fn receiver_args(input: Vec<String>, run_dir: Option<&Path>, describe: bool, epg: Option<&str>, preview_port: u16, program: Option<usize>, empty: &[u32]) -> Vec<String> {
     let level = if describe { "info" } else { "warning" };
     // Damaged packets are kept (no +discardcorrupt): a frame with a few lost packets decodes
     // with a small concealed patch, where a frame thrown away left every frame after it
@@ -275,13 +277,16 @@ pub fn receiver_args(input: Vec<String>, run_dir: &Path, describe: bool, epg: Op
     let subs = format!("{from}s?");
     let left_out: Vec<String> = empty.iter().flat_map(|n| ["-map".to_string(), format!("-0:{n}")]).collect();
     // 1. The stream as received, in segments.
-    a.extend(s(&["-map", &video, "-map", &sounds, "-map", &subs]));
-    a.extend(left_out.clone());
-    // A sound that stops (an encoder that no longer sends it) does not hold the picture back:
-    // FFmpeg waits for it 1 s at most (10 s by default, the source said lost meanwhile).
-    a.extend(s(&["-c", "copy", "-max_interleave_delta", "1000000", "-muxdelay", "0", "-muxpreload", "0", "-f", "segment", "-segment_time", &SEGMENT.to_string(), "-segment_format", "mpegts", "-reset_timestamps", "0", "-segment_list_type", "csv", "-segment_list_flags", "+live", "-segment_list"]));
-    a.push(d("master/list.csv"));
-    a.push(d("master/s%08d.ts"));
+    if let Some(run_dir) = run_dir {
+        let d = |p: &str| run_dir.join(p).to_string_lossy().into_owned();
+        a.extend(s(&["-map", &video, "-map", &sounds, "-map", &subs]));
+        a.extend(left_out.clone());
+        // A sound that stops (an encoder that no longer sends it) does not hold the picture back:
+        // FFmpeg waits for it 1 s at most (10 s by default, the source said lost meanwhile).
+        a.extend(s(&["-c", "copy", "-max_interleave_delta", "1000000", "-muxdelay", "0", "-muxpreload", "0", "-f", "segment", "-segment_time", &SEGMENT.to_string(), "-segment_format", "mpegts", "-reset_timestamps", "0", "-segment_list_type", "csv", "-segment_list_flags", "+live", "-segment_list"]));
+        a.push(d("master/list.csv"));
+        a.push(d("master/s%08d.ts"));
+    }
     // 2. The same picture, its sounds and subtitles, same timestamps, for the preview and the
     // streams (UDP never waits for them).
     a.extend(s(&["-map", &video, "-map", &sounds, "-map", &subs]));
@@ -463,7 +468,9 @@ fn free_port() -> Option<u16> {
     crate::util::free_port(false)
 }
 
-async fn record_once(m: &Arc<Manager>, rec: &Arc<Rec>, cfg: &RecorderConfig, cfg_rx: &mut watch::Receiver<RecorderConfig>, stop_rx: &mut watch::Receiver<bool>) -> Outcome {
+/// One run of the receiver. `disk` false (the loops' disk full): the source is received for its
+/// lives only (the relay, `Rec::taps`), nothing is written: no loop, no preview, no guide.
+async fn record_once(m: &Arc<Manager>, rec: &Arc<Rec>, cfg: &RecorderConfig, cfg_rx: &mut watch::Receiver<RecorderConfig>, stop_rx: &mut watch::Receiver<bool>, disk: bool) -> Outcome {
     // A web page: is it live, and where is its stream? (No run is opened while it is not.)
     let source = if cfg.protocol == Protocol::Web {
         // Reading the page takes up to a minute and a half: a stop or new settings do not wait for it.
@@ -516,19 +523,26 @@ async fn record_once(m: &Arc<Manager>, rec: &Arc<Rec>, cfg: &RecorderConfig, cfg
     } else {
         (None, None)
     };
+    // Nothing written: no preview to copy either.
+    let proxy = proxy.filter(|_| disk);
     let base = m.recordings_dir().join(&rec.id);
     *rec.dir.lock().unwrap() = base.clone();
     let started = now_ms();
     let run_id = started.to_string();
     let run_dir = base.join(&run_id);
-    for sub in [super::index::MASTER, super::index::VIDEO, super::index::AUDIO] {
-        if let Err(e) = std::fs::create_dir_all(run_dir.join(sub)) {
-            return Outcome::Exited { had_data: false, message: format!("{}: {e}", run_dir.display()) };
+    if disk {
+        for sub in [super::index::MASTER, super::index::VIDEO, super::index::AUDIO] {
+            if let Err(e) = std::fs::create_dir_all(run_dir.join(sub)) {
+                return Outcome::Exited { had_data: false, message: format!("{}: {e}", run_dir.display()) };
+            }
         }
+        let run = Run::new(run_dir.clone(), RunMeta { id: run_id.clone(), started, media: None });
+        run.save_meta();
+        rec.runs.write().unwrap().push(run);
     }
-    let run = Run::new(run_dir.clone(), RunMeta { id: run_id.clone(), started, media: None });
-    run.save_meta();
-    rec.runs.write().unwrap().push(run);
+    // Where its processes run: the run's folder, else (nothing written) the data folder.
+    let work_dir = if disk { run_dir.clone() } else { m.data_dir().to_path_buf() };
+    rec.status.lock().unwrap().no_loop = !disk;
 
     let audio = !rec.no_audio.load(Ordering::Relaxed);
     // A source of the Core in MXL: its pictures and sound go to FFmpeg, which encodes them into a
@@ -630,7 +644,7 @@ async fn record_once(m: &Arc<Manager>, rec: &Arc<Rec>, cfg: &RecorderConfig, cfg
     // MPEG-TS sources may carry a programme guide: FFmpeg describes the input to find it.
     let ts = cfg.protocol == Protocol::Core && relay.is_some();
     let found = rec.epg_found.lock().unwrap().clone();
-    let epg_map = found.stream.clone().filter(|_| ts && !rec.epg_failed.load(Ordering::Relaxed));
+    let epg_map = found.stream.clone().filter(|_| disk && ts && !rec.epg_failed.load(Ordering::Relaxed));
     // The receiver sends its copy of the stream to the relay, which gives it to the preview and
     // to the streams.
     let (Some(port), Ok(relay_sock)) = (free_port(), std::net::UdpSocket::bind("127.0.0.1:0")) else {
@@ -643,9 +657,9 @@ async fn record_once(m: &Arc<Manager>, rec: &Arc<Rec>, cfg: &RecorderConfig, cfg
     if !empty.is_empty() {
         tracing::warn!("{}: streams {empty:?} of the source send nothing: left out", cfg.name);
     }
-    let args = receiver_args(input, &run_dir, ts, epg_map.as_deref(), relay_port, program, &empty);
+    let args = receiver_args(input, disk.then_some(run_dir.as_path()), ts && disk, epg_map.as_deref(), relay_port, program, &empty);
     let extra_audio = if audio { rec.audio_extra.load(Ordering::Relaxed) } else { 0 };
-    for k in 1..=extra_audio {
+    for k in (1..=extra_audio).filter(|_| disk) {
         let _ = std::fs::create_dir_all(run_dir.join(format!("audio{k}")));
     }
     let preview_args = match &proxy {
@@ -658,22 +672,27 @@ async fn record_once(m: &Arc<Manager>, rec: &Arc<Rec>, cfg: &RecorderConfig, cfg
     tracing::debug!("{}: preview: ffmpeg {}", cfg.name, preview_args.join(" "));
     // The preview first: it listens before the receiver sends. A little lower priority: when the
     // server is short of CPU, the preview falls behind, never the recording.
-    let mut pcmd = Command::new(&m.ffmpeg);
-    pcmd.args(&preview_args).current_dir(&run_dir).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).kill_on_drop(true);
-    super::lower_priority(&mut pcmd, 5);
-    let mut preview = match pcmd.spawn() {
-        Ok(c) => {
-            crate::procs::tag(c.id(), format!("rec:{}", rec.id), "Preview");
-            c
+    // Nothing written: no preview (its fragments and the card's still are files of the loop).
+    let mut preview = if disk {
+        let mut pcmd = Command::new(&m.ffmpeg);
+        pcmd.args(&preview_args).current_dir(&run_dir).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).kill_on_drop(true);
+        super::lower_priority(&mut pcmd, 5);
+        match pcmd.spawn() {
+            Ok(c) => {
+                crate::procs::tag(c.id(), format!("rec:{}", rec.id), "Preview");
+                Some(c)
+            }
+            Err(e) => {
+                finish_run(rec, &run_id);
+                return Outcome::Exited { had_data: false, message: format!("cannot start {}: {e}", m.ffmpeg) };
+            }
         }
-        Err(e) => {
-            finish_run(rec, &run_id);
-            return Outcome::Exited { had_data: false, message: format!("cannot start {}: {e}", m.ffmpeg) };
-        }
+    } else {
+        None
     };
     let _relay = Relay::start(relay_sock, port, rec.clone());
     let plog: Arc<Mutex<VecDeque<String>>> = Default::default();
-    if let Some(err) = preview.stderr.take() {
+    if let Some(err) = preview.as_mut().and_then(|p| p.stderr.take()) {
         let (plog, rec2, name) = (plog.clone(), rec.clone(), cfg.name.clone());
         tokio::spawn(async move {
             let mut lines = tokio::io::BufReader::new(err).lines();
@@ -772,14 +791,16 @@ async fn record_once(m: &Arc<Manager>, rec: &Arc<Rec>, cfg: &RecorderConfig, cfg
         }
     }
     let stdout = if epg_map.is_some() { Stdio::piped() } else { Stdio::null() };
-    let child = Command::new(&m.ffmpeg).args(&args).current_dir(&run_dir).stdin(stdin).stdout(stdout).stderr(Stdio::piped()).kill_on_drop(true).spawn();
+    let child = Command::new(&m.ffmpeg).args(&args).current_dir(&work_dir).stdin(stdin).stdout(stdout).stderr(Stdio::piped()).kill_on_drop(true).spawn();
     if let Ok(c) = &child {
         crate::procs::tag(c.id(), format!("rec:{}", rec.id), "Recording");
     }
     let mut child = match child {
         Ok(c) => c,
         Err(e) => {
-            stop_child(&mut preview).await;
+            if let Some(p) = preview.as_mut() {
+                stop_child(p).await;
+            }
             finish_run(rec, &run_id);
             return Outcome::Exited { had_data: false, message: format!("cannot start {}: {e}", m.ffmpeg) };
         }
@@ -841,7 +862,13 @@ async fn record_once(m: &Arc<Manager>, rec: &Arc<Rec>, cfg: &RecorderConfig, cfg
             }
         });
     }
-    tracing::info!("{}: recording ({})", cfg.name, run_dir.display());
+    if disk {
+        tracing::info!("{}: recording ({})", cfg.name, run_dir.display());
+    } else {
+        tracing::warn!("{}: received for its lives only, nothing recorded (the loops' disk is full)", cfg.name);
+    }
+    // Nothing written: had it data, did it reach the relay?
+    let had = |scan: &Scanner| scan.had_data || (!disk && rec.last_packet.load(Ordering::Relaxed) >= started);
     if let Some(out) = child.stdout.take() {
         tokio::spawn(read_guide(m.data_dir().to_path_buf(), rec.clone(), found.service, out));
     }
@@ -892,7 +919,7 @@ async fn record_once(m: &Arc<Manager>, rec: &Arc<Rec>, cfg: &RecorderConfig, cfg
                         break Outcome::Restart;
                     }
                 }
-                break Outcome::Exited { had_data: scan.had_data, message: clean_message(&message) };
+                break Outcome::Exited { had_data: had(&scan), message: clean_message(&message) };
             }
             end = async { match capture.as_mut() { Some(c) => c.ended().await, None => std::future::pending().await } } => {
                 // The capture ended: the signal changed format, the card is gone, or the encoder stopped.
@@ -907,12 +934,12 @@ async fn record_once(m: &Arc<Manager>, rec: &Arc<Rec>, cfg: &RecorderConfig, cfg
                     super::core_in::End::Failed(why) => {
                         let detail = clog.lock().unwrap().iter().rev().find(|l| !l.trim().is_empty()).cloned().unwrap_or_default();
                         tracing::warn!("{}: the capture stopped: {why}{}", cfg.name, if detail.is_empty() { String::new() } else { format!(" ({detail})") });
-                        break Outcome::Exited { had_data: scan.had_data, message: format!("{what}: {why}") };
+                        break Outcome::Exited { had_data: had(&scan), message: format!("{what}: {why}") };
                     }
-                    super::core_in::End::Stopped => break Outcome::Exited { had_data: scan.had_data, message: format!("{what}: the capture stopped") },
+                    super::core_in::End::Stopped => break Outcome::Exited { had_data: had(&scan), message: format!("{what}: the capture stopped") },
                 }
             }
-            status = preview.wait() => {
+            status = async { match preview.as_mut() { Some(p) => p.wait().await, None => std::future::pending().await } } => {
                 // The preview ended on its own: it cannot go on without the receiver, nor this run without it.
                 let lines: Vec<String> = plog.lock().unwrap().iter().cloned().collect();
                 stop_child(&mut child).await;
@@ -935,7 +962,7 @@ async fn record_once(m: &Arc<Manager>, rec: &Arc<Rec>, cfg: &RecorderConfig, cfg
                     Ok(s) => tracing::warn!("{}: the preview stopped ({s}): {message}", cfg.name),
                     Err(e) => tracing::warn!("{}: the preview: {e}", cfg.name),
                 }
-                break Outcome::Exited { had_data: scan.had_data, message: clean_message(&message) };
+                break Outcome::Exited { had_data: had(&scan), message: clean_message(&message) };
             }
             r = cfg_rx.changed() => {
                 // The name or the loop length alone: no need to stop recording.
@@ -1022,6 +1049,28 @@ async fn record_once(m: &Arc<Manager>, rec: &Arc<Rec>, cfg: &RecorderConfig, cfg
                     tokio::task::block_in_place(|| scan.scan(m, rec, &run_id, true));
                     break Outcome::Restart;
                 }
+                // The loops' disk full: the loop stops as an operator stops it (its files closed);
+                // a source its lives send goes on, received without being written.
+                if disk && m.full.is(crate::full::LOOPS) {
+                    tracing::warn!("{}: the loops' disk is full: its recording stops", cfg.name);
+                    stop_child(&mut child).await;
+                    tokio::task::block_in_place(|| scan.scan(m, rec, &run_id, true));
+                    break Outcome::Restart;
+                }
+                if !disk {
+                    // Received for its lives only: is the source coming?
+                    let fresh = now_ms() - rec.last_packet.load(Ordering::Relaxed) < 5_000;
+                    let state = if fresh { State::Recording } else { State::Nosignal };
+                    if rec.state() != state {
+                        rec.set_state(state, "");
+                    }
+                    // Room again, and asked to record (REC, a slot that starts): written again.
+                    // Nothing else starts the loop again by itself.
+                    if !m.full.is(crate::full::LOOPS) && (cfg_rx.borrow().enabled || m.wants_slot(&rec.id, now_ms())) {
+                        stop_child(&mut child).await;
+                        break Outcome::Restart;
+                    }
+                }
                 // Programmed: the slot is over (or was removed).
                 // (Its settings as they are now: the recording mode may have changed meanwhile.)
                 if !cfg_rx.borrow().enabled && !m.wants(&rec.id, now_ms()) {
@@ -1041,7 +1090,10 @@ async fn record_once(m: &Arc<Manager>, rec: &Arc<Rec>, cfg: &RecorderConfig, cfg
     // Once the receiver has stopped, the preview waits for a stream that no longer comes and
     // does not end on its own: 1 s, then it is killed (each restart waited 5 s per recorder).
     tokio::time::sleep(Duration::from_millis(300)).await;
-    stop_within(&mut preview, Duration::from_secs(1)).await;
+    if let Some(p) = preview.as_mut() {
+        stop_within(p, Duration::from_secs(1)).await;
+    }
+    rec.status.lock().unwrap().no_loop = false;
     tokio::task::block_in_place(|| scan.scan(m, rec, &run_id, true));
     // The last sound levels (those waiting for their batch, and the last fragments).
     measure(m, rec, &run_id, std::mem::take(&mut scan.waves));
@@ -1624,11 +1676,15 @@ mod tests {
         assert!(a.contains(&"udp://127.0.0.1:5000?fifo_size=250000&overrun_nonfatal=1&buffer_size=16777216".to_string()));
         // The receiver only copies (no encoding), and keeps the damaged frames: thrown away, they
         // make the mosaic last to the next key frame.
-        let r = receiver_args(vec!["-i".into(), "x".into()], Path::new("/r"), false, None, 5000, None, &[]);
+        let r = receiver_args(vec!["-i".into(), "x".into()], Some(Path::new("/r")), false, None, 5000, None, &[]);
         assert!(!r.iter().any(|x| x.contains("discardcorrupt") || x.contains("libx264") || x == "-vf" || x == "-af"));
         assert!(r.contains(&"udp://127.0.0.1:5000?pkt_size=1316".to_string()));
+        // The loops' disk full: only the copy for the lives, nothing written.
+        let r = receiver_args(vec!["-i".into(), "x".into()], None, false, None, 5000, None, &[]);
+        assert!(!r.iter().any(|x| x.contains("list.csv") || x.contains(".ts") || x == "segment"));
+        assert!(r.contains(&"udp://127.0.0.1:5000?pkt_size=1316".to_string()));
         // A track that sends nothing: left out of both outputs.
-        let r = receiver_args(vec!["-i".into(), "x".into()], Path::new("/r"), false, None, 5000, None, &[2]);
+        let r = receiver_args(vec!["-i".into(), "x".into()], Some(Path::new("/r")), false, None, 5000, None, &[2]);
         assert_eq!(r.iter().filter(|x| *x == "-0:2").count(), 2);
         assert_eq!(empty_stream("[mpegts @ 0x5] Could not find codec parameters for stream 2 (Audio: mp3 (mp3float), 0 channels, fltp): unspecified frame size"), Some(2));
         assert_eq!(empty_stream("[mpegts @ 0x5] Could not find codec parameters for stream 3 (Subtitle: dvb_teletext)"), None);

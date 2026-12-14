@@ -107,6 +107,8 @@ export interface RecorderStatus {
   settling?: boolean;
   /** A 2110 receiver of the Core that the NMOS controller has disconnected. */
   disconnected?: boolean;
+  /** Received for its lives only, its loop not written: the loops' disk is full. */
+  noLoop?: boolean;
   previewLag: number;
   previewDropped: boolean;
   /** The picture black or frozen, the sound silent: since (server time, ms). */
