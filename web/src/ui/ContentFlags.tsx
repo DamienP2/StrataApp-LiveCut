@@ -20,10 +20,18 @@ export function contentFlags(
   if (on(st.frozenSince))
     out.push({ key: "frozen", label: t("Frozen picture") });
   if (on(st.silentSince)) out.push({ key: "silent", label: t("Silence") });
+  // The source read in MXL: pictures repeated or skipped, sound missing, in the last 10 minutes.
+  if (st.capture?.recent)
+    out.push({ key: "capture", label: t("Unsteady reading") });
   return out;
 }
 
-const ICON = { black: Square, frozen: Pause, silent: MicOff } as const;
+const ICON = {
+  black: Square,
+  frozen: Pause,
+  silent: MicOff,
+  capture: TriangleAlert,
+} as const;
 
 export function ContentFlags({
   st,

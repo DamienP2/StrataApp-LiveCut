@@ -16,7 +16,10 @@ gère pour toutes les applis en a été retiré.
 - **Enregistrement** : un flux réseau que le Core redonne tel qu'il l'a reçu (son relais, MPEG-TS)
   est enregistré tel quel, sans réencodage (segments de 6 s) ; les autres sources du Core sont lues
   en MXL (images v210, son 48 kHz) et encodées en H.264 / AAC au débit choisi, chaque image avec
-  le son de son propre instant. Un proxy léger pour le navigateur.
+  le son de son propre instant : l'image est copiée deux images derrière le Core, puis son son
+  attendu quatre images au plus (dans ce que MXL garde : 500 ms). Ce qui a manqué (image répétée,
+  son absent, recalage) est compté : `capture` dans l'état de la source, et une marque sur sa
+  vignette pendant dix minutes. Un proxy léger pour le navigateur.
 - **Extraits** : MP4 H.264 haute qualité + AAC, coupés sur l'image exacte, téléchargeables,
   partagés avec des groupes, envoyés vers des serveurs de fichiers (SMB, SFTP, FTP, WebDAV…).
 - **Programmation** : chaque source s'enregistre en continu, pendant ses créneaux, ou pas du tout.
@@ -64,7 +67,8 @@ groupe du Core peut faire (groupes, droits) ; le délai du direct affiché et la
 montre qu'à qui y a une page). Le Core lui donne son adresse d'écoute (`STRATA_APP_BIND`), son
 dossier de données (`STRATA_APP_DATA`), l'API du Core (`STRATA_CORE_URL`), le domaine et la
 bibliothèque MXL (`STRATA_MXL_DOMAIN`, `STRATA_MXL_LIB`). Il faut FFmpeg sur le serveur (et yt-dlp
-pour YouTube, Chrome, Xvfb et PulseAudio pour les pages web).
+pour YouTube, Chrome, Xvfb et PulseAudio pour les pages web), et le Core 0.5.153 au moins
+(historique MXL de 500 ms).
 
 Disque plein : ses deux espaces (`loops`, `clips`) déclarent `full = "/strata/storage/full"`.
 Quand le Core dit l'un plein (et au démarrage, par `storage.<id>.full` de `runtime`), LiveCut

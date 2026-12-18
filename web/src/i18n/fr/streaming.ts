@@ -125,6 +125,7 @@ export const streaming: Record<string, string> = {
   'Bandwidth out': 'Débit sortant',
   'Black picture': 'Image noire',
   'Frozen picture': 'Image figée',
+  'Unsteady reading': 'Lecture irrégulière',
   Silence: 'Silence',
   'Highest load: {what} {n}': 'Utilisation la plus haute : {what} {n}',
   Memory: 'Mémoire',

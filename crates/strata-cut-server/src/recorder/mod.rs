@@ -406,6 +406,9 @@ pub struct Status {
     pub disconnected: bool,
     /// Received for its lives only, its loop not written: the loops' disk is full.
     pub no_loop: bool,
+    /// A source read in MXL: what went wrong reading it since the app started (pictures gone
+    /// before they were read, pictures without their sound, jumps back onto the writer).
+    pub capture: Option<crate::pace::Faults>,
 }
 
 /// What the preview sees in the picture and hears in the sound: since when (server time, ms).
@@ -522,6 +525,8 @@ pub struct Rec {
     pub last_end: Mutex<Option<f64>>,
     /// A DeckLink card without signal on its input (its frames, black, are recorded all the same).
     pub no_signal: std::sync::atomic::AtomicBool,
+    /// What is counted of its reading in MXL (a source of the Core read raw).
+    pub capture: Arc<crate::pace::Capture>,
     /// How far the preview is behind the recording (s); when it last dropped some of the stream.
     pub preview_lag: std::sync::atomic::AtomicU32,
     preview_dropped_at: std::sync::atomic::AtomicI64,
@@ -677,6 +682,7 @@ impl Rec {
             s.damaged = damaged;
             s.preview_lag = self.preview_lag.load(std::sync::atomic::Ordering::Relaxed);
             s.preview_dropped = now - self.preview_dropped_at.load(std::sync::atomic::Ordering::Relaxed) < 600_000;
+            s.capture = self.capture.faults(now);
             let c = self.content.lock().unwrap();
             let live = s.state == State::Recording;
             s.black_since = c.black.filter(|_| live);
@@ -1299,7 +1305,7 @@ impl Manager {
         let extra_audio = runs.iter().rev().find_map(|r| r.meta.media.as_ref()).map(|m| m.audio_tracks.saturating_sub(1).min(PREVIEW_EXTRA)).unwrap_or(0);
         let rec = Arc::new(Rec {
             id: c.id.clone(),
-            status: Mutex::new(Status { id: c.id.clone(), state: State::Off, since: now_ms(), message: String::new(), media: None, bitrate: 0, oldest: None, newest: None, bytes: 0, loop_from: None, loop_bytes: 0, space_limited: false, measured: 0, on_air: None, next: None, slot: None, next_slot: None, lost: 0, damaged: 0, preview_lag: 0, preview_dropped: false, black_since: None, frozen_since: None, silent_since: None, settling: false, disconnected: false, no_loop: false }),
+            status: Mutex::new(Status { id: c.id.clone(), state: State::Off, since: now_ms(), message: String::new(), media: None, bitrate: 0, oldest: None, newest: None, bytes: 0, loop_from: None, loop_bytes: 0, space_limited: false, measured: 0, on_air: None, next: None, slot: None, next_slot: None, lost: 0, damaged: 0, preview_lag: 0, preview_dropped: false, black_since: None, frozen_since: None, silent_since: None, settling: false, disconnected: false, no_loop: false, capture: None }),
             cfg: watch::channel(c).0,
             runs: RwLock::new(runs),
             stop: watch::channel(false).0,
@@ -1324,6 +1330,7 @@ impl Manager {
             empty_streams: Mutex::new(Vec::new()),
             restart_run: tokio::sync::Notify::new(),
             no_signal: false.into(),
+            capture: Default::default(),
             last_end: Mutex::new(None),
             preview_dropped_at: 0.into(),
             task: Mutex::new(None),
