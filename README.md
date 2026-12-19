@@ -70,6 +70,12 @@ bibliothèque MXL (`STRATA_MXL_DOMAIN`, `STRATA_MXL_LIB`). Il faut FFmpeg sur le
 pour YouTube, Chrome, Xvfb et PulseAudio pour les pages web), et le Core 0.5.153 au moins
 (historique MXL de 500 ms).
 
+Routage : seul le Core le fait (*Flux › Gestion des flux*). Chaque recorder d'une source du Core est
+une entrée de LiveCut (`[inputs]`, `/strata/inputs`) : le Core lit sa source et la change
+(`PUT /strata/inputs/<id>`, demandé d'abord quand il enregistre : `force`) ; « aucune » est refusée
+(on supprime le recorder dans LiveCut). LiveCut montre la source en lecture, avec un lien vers sa
+ligne. Les destinations des lives sont les sorties que le Core donne à LiveCut (`[outputs]`).
+
 Disque plein : ses deux espaces (`loops`, `clips`) déclarent `full = "/strata/storage/full"`.
 Quand le Core dit l'un plein (et au démarrage, par `storage.<id>.full` de `runtime`), LiveCut
 arrête d'y écrire : REC coupé comme par un opérateur (ce qui est enregistré reste), créneaux

@@ -35,6 +35,19 @@ export interface AuthState {
   liveDelay?: number | null;
   /** The Strata Core (the Core), as the browser sees it: back, sign out. */
   cockpit?: string | null;
+  /** LiveCut's id in the Core. */
+  app?: string;
+}
+
+/** A recorder's line in the Core's Flux › Gestion des flux (where its source is chosen). */
+export function coreInputUrl(id: string): string {
+  const a = useApp.getState().auth;
+  const path = id ? `reglages/flux/gestion/sorties/plugins#${encodeURIComponent(`in:${a?.app || 'livecut'}/${id}`)}` : 'reglages/flux/gestion/sorties/plugins';
+  try {
+    return new URL(path, new URL(a?.cockpit || '/', location.href)).toString();
+  } catch {
+    return `/${path}`;
+  }
 }
 
 /** LiveCut's settings in the Core (Strata Core › Settings › LiveCut). */

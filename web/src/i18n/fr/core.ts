@@ -8,6 +8,7 @@ export const core: Record<string, string> = {
   'Flow of an app': 'Flux d’une appli',
   'Sources of the Core': 'Sources du Core',
   'Source of the Core': 'Source du Core',
+  'Flow management': 'Gestion des flux',
   'SDI · ST 2110 · NDI · SRT · RTMP · HLS': 'SDI · ST 2110 · NDI · SRT · RTMP · HLS',
   'The groups and their members are managed in Strata Core (Settings › People). Here, what each group may do in LiveCut.':
     'Les groupes et leurs membres se gèrent dans Strata Core (Réglages › Personnes). Ici, ce que chaque groupe peut faire dans LiveCut.',

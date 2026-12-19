@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useState } from 'react';
-import { ImagePlus, Plus, X } from 'lucide-react';
-import { api, useApp } from '../store';
+import { Ellipsis, ImagePlus, Plus, X } from 'lucide-react';
+import { api, coreInputUrl, useApp } from '../store';
 import { lang, locale, t, tn } from '../i18n';
 import { bitrate, clock, formatName, scanFormat } from '../tc';
 import { Dropdown } from '../ui/Dropdown';
@@ -169,7 +169,7 @@ export function RecorderModal({ rec, from, preset, onClose }: { rec: Recorder | 
             </Field>
           )}
           {c.protocol === 'core' ? (
-            <CoreFields c={c} set={set} fixed={!!rec} />
+            <CoreFields c={c} set={set} />
           ) : c.protocol === 'page' ? (
             <>
               <Field label={t('Format')}>
@@ -270,9 +270,9 @@ export function RecorderModal({ rec, from, preset, onClose }: { rec: Recorder | 
   );
 }
 
-/** A source of the Core: chosen in its list (its picture beside), and, when the Core does
- * not give it as it was sent, the bitrate it is encoded at here. */
-function CoreFields({ c, set, fixed }: { c: Recorder; set: (patch: Partial<Recorder>) => void; fixed?: boolean }) {
+/** A source of the Core: read here (chosen in the Core, Flux › Gestion des flux, a link to its
+ * line), and, when the Core does not give it as it was sent, the bitrate it is encoded at here. */
+function CoreFields({ c, set }: { c: Recorder; set: (patch: Partial<Recorder>) => void }) {
   const { list, reachable, mxl, error } = useCoreSources();
   useEffect(() => {
     void loadCoreSources();
@@ -280,19 +280,18 @@ function CoreFields({ c, set, fixed }: { c: Recorder; set: (patch: Partial<Recor
     return () => clearInterval(i);
   }, []);
   const picked = list?.find((x) => x.key === c.url);
-  const options = (list ?? []).map((x) => ({ value: x.key, label: x.label, detail: [kindLabel(x.kind), x.way === 'out' ? t('sent') : x.way === 'app' ? t('app') : '', x.relay ? t('as sent') : ''].filter(Boolean).join(' · ') }));
-  if (c.url && !picked) options.push({ value: c.url, label: c.url, detail: t('not in the Core now') });
   return (
     <>
-      {!fixed && (
-      <Field
-        label={t('Source of the Core')}
-        className="span2"
-        hint={!reachable ? <span className="sc-warn-text">{t('The Core does not answer: {why}', { why: error })}</span> : list && list.length === 0 ? t('No source in the Core yet: they are added in the Core (Settings › Hardware, Network streams).') : undefined}
-      >
-        <Dropdown value={c.url} placeholder={t('Choose a source')} options={options} onChange={(v) => set({ url: v })} />
+      <Field label={t('Source of the Core')} className="span2" hint={!reachable ? <span className="sc-warn-text">{t('The Core does not answer: {why}', { why: error })}</span> : undefined}>
+        <span className="sc-flow">
+          {c.id && <RecLogo id={c.id} />}
+          <span className="sc-flow-name">{c.url ? (picked?.label ?? coreLabel(c.url)) : '—'}</span>
+          {c.url && <span className={`sc-flow-dot${picked ? ' on' : ''}`} />}
+          <a className="sc-flow-go" href={coreInputUrl(c.id)} target="_blank" rel="noopener" title={t('Flow management')} aria-label={t('Flow management')}>
+            <Ellipsis size={14} />
+          </a>
+        </span>
       </Field>
-      )}
       {picked?.relay ? (
         <p className="muted span2 sc-rm-note">{t('Recorded as the Core receives it: nothing is decoded or encoded again.')}</p>
       ) : (
@@ -306,6 +305,12 @@ function CoreFields({ c, set, fixed }: { c: Recorder; set: (patch: Partial<Recor
       )}
     </>
   );
+}
+
+/** A recorder's logo (none: nothing). */
+function RecLogo({ id }: { id: string }) {
+  const [ok, setOk] = useState(true);
+  return ok ? <img className="sc-flow-logo" src={`/api/recorders/${id}/logo`} alt="" onError={() => setOk(false)} /> : null;
 }
 
 function RecorderThumb({ id }: { id: string }) {
@@ -452,7 +457,7 @@ function RecorderSide({ c, rec, st, probe }: { c: Recorder; rec: Recorder | null
                         : tried
                           ? t('This source has no picture.')
                           : c.protocol === 'core'
-                            ? t('Choose a source of the Core: its picture shows at once.')
+                            ? ''
                             : c.url.trim() && !triable(cleaned(c))
                               ? t('Incomplete address: it is written as {example}.', { example: PLACEHOLDERS[c.protocol] })
                               : t('Write the address of the source: it is tried at once.')}

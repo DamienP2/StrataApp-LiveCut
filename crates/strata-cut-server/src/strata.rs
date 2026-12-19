@@ -1,12 +1,14 @@
 //! What LiveCut tells the Core about its own settings (Strata Core › LiveCut): the sections, their
 //! fields and their values (`GET /strata/settings`), the values changed (`PUT`); and the Core
 //! saying that what it sets for LiveCut changed (`POST /strata/changed`); its clips shared with
-//! everyone as MOS objects for the Core's MOS device (`GET /strata/mos/objects`). LiveCut has no settings
+//! everyone as MOS objects for the Core's MOS device (`GET /strata/mos/objects`); its recorders of a
+//! source of the Core, whose source only the Core chooses (`/strata/inputs`, Flux › Gestion des
+//! flux). LiveCut has no settings
 //! pages of its own: they are all in the Core (docs/APPLIS.md of the Core).
 use axum::{
-    extract::State,
+    extract::{Path, State},
     http::StatusCode,
-    routing::{get, post},
+    routing::{get, post, put},
     Json, Router,
 };
 use serde::Deserialize;
@@ -15,6 +17,7 @@ use serde_json::{json, Map, Value};
 use crate::{
     api::{blocking, internal, require, ApiResult},
     auth::CurrentUser,
+    recorder::Protocol,
     state::Shared,
 };
 
@@ -24,6 +27,77 @@ pub fn routes() -> Router<Shared> {
         .route("/strata/changed", post(changed))
         .route("/strata/storage/full", post(storage_full))
         .route("/strata/mos/objects", get(mos_objects))
+        .route("/strata/inputs", get(inputs))
+        .route("/strata/inputs/{id}", put(set_input))
+}
+
+/// The recorders of a source of the Core: LiveCut's inputs, each with its source. The Core shows
+/// them and changes their source (Flux › Gestion des flux); a recorder that records is `busy`.
+async fn inputs(State(s): State<Shared>, CurrentUser(me): CurrentUser) -> ApiResult<Json<Value>> {
+    require(me.is_admin())?;
+    let l: Vec<Value> = s
+        .recorders
+        .recs()
+        .into_iter()
+        .filter_map(|r| {
+            let c = r.config();
+            (c.protocol == Protocol::Core).then(|| {
+                json!({ "id": r.id, "name": c.name, "source": c.url.trim(),
+                    "kinds": ["video"], "busy": r.running() })
+            })
+        })
+        .collect();
+    Ok(Json(json!({ "inputs": l })))
+}
+
+#[derive(Deserialize)]
+struct InputPut {
+    #[serde(default)]
+    source: String,
+    #[serde(default)]
+    force: bool,
+}
+
+/// The Core gives a recorder another source (asked first while it records: `force`). A recorder of
+/// the Core always records one: « none » is refused.
+async fn set_input(
+    State(s): State<Shared>,
+    CurrentUser(me): CurrentUser,
+    Path(id): Path<String>,
+    Json(b): Json<InputPut>,
+) -> ApiResult<StatusCode> {
+    require(me.is_admin())?;
+    let err = |code: StatusCode, e: &str| (code, json!({ "error": e }).to_string());
+    let rec = s
+        .recorders
+        .get(&id)
+        .filter(|r| r.config().protocol == Protocol::Core)
+        .ok_or_else(|| err(StatusCode::NOT_FOUND, &format!("no such input: {id}")))?;
+    let key = b.source.trim().to_string();
+    if key.is_empty() {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "a recorder of LiveCut always records a source: delete it in LiveCut instead",
+        ));
+    }
+    let mut c = rec.config();
+    if c.url.trim() == key {
+        return Ok(StatusCode::NO_CONTENT);
+    }
+    if !b.force && rec.running() {
+        return Err(err(StatusCode::CONFLICT, "on air"));
+    }
+    c.url = key.clone();
+    let m = s.recorders.clone();
+    blocking(move || m.update(&id, c).map(|_| m.share_source_keys()))
+        .await?
+        .map_err(|e| err(StatusCode::BAD_REQUEST, &e))?;
+    tracing::info!(
+        "recorder {}: source {key:?} (set in the Core by {})",
+        rec.id,
+        me.username
+    );
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// The clips shared with everyone as MOS objects, for the Core's MOS device. Only the Core, on this

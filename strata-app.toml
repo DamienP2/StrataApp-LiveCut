@@ -12,6 +12,16 @@ core = ">=0.5.153, <1"
 [run]
 command = "bin/strata-livecut"
 
+# Ses recorders d'une source du Core : leur source se choisit seulement dans le Core (Flux ›
+# Gestion des flux, onglet Plugins).
+[inputs]
+path = "/strata/inputs"
+
+# Les destinations de ses lives (Streamer), données par le Core (Flux › Gestion des flux).
+[outputs]
+name = "Destinations"
+kinds = ["stream", "ndi", "sdi", "2110"]
+
 [[storage]]
 id = "loops"
 name = "Enregistrements"

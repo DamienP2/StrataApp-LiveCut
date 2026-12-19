@@ -289,6 +289,8 @@ async fn state(
         "localAccounts": "all",
         // Le cockpit du Core (retour, déconnexion).
         "cockpit": header(&headers, "x-strata-cockpit"),
+        // Son id dans le Core (les liens vers Flux › Gestion des flux).
+        "app": crate::core::app_id(),
     }))
 }
 
