@@ -2108,6 +2108,29 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn a_source_removed_from_the_core_is_no_longer_shown_nor_lost() {
+        let dir = full_dir();
+        let m = Manager::start_with(&dir, &ServerConfig::default(), Events::new(64), Default::default());
+        let list = |keys: &[&str]| crate::core::SourceList {
+            sources: keys
+                .iter()
+                .map(|k| crate::core::Source { key: k.to_string(), label: k.to_string(), way: "in".into(), video: Some("v".into()), ..Default::default() })
+                .collect(),
+            mxl: None,
+        };
+        let names = |l: Vec<Arc<Rec>>| l.iter().map(|r| r.config().url.clone()).filter(|u| u.starts_with("ndi-in/t")).collect::<Vec<_>>();
+        m.sync_core(&list(&["ndi-in/t1", "ndi-in/t2"]), "~own~");
+        assert_eq!(names(m.shown()), ["ndi-in/t1", "ndi-in/t2"]);
+        // Deleted in the Core: no longer an input, but kept (its recordings) until an admin deletes it.
+        m.sync_core(&list(&["ndi-in/t2"]), "~own~");
+        assert_eq!(names(m.shown()), ["ndi-in/t2"]);
+        assert_eq!(names(m.recs()), ["ndi-in/t1", "ndi-in/t2"]);
+        // Back: shown again, the same one.
+        m.sync_core(&list(&["ndi-in/t1", "ndi-in/t2"]), "~own~");
+        assert_eq!(names(m.shown()), ["ndi-in/t1", "ndi-in/t2"]);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn a_full_disk_keeps_the_lives_on_air_without_writing() {
         let dir = full_dir();
         let m = Manager::start_with(&dir, &ServerConfig::default(), Events::new(64), Default::default());

@@ -33,11 +33,13 @@ pub fn routes() -> Router<Shared> {
 
 /// The recorders of a source of the Core: LiveCut's inputs, each with its source. The Core shows
 /// them and changes their source (Flux › Gestion des flux); a recorder that records is `busy`.
+/// Those whose source is no longer in the Core are not inputs any more (Control Room › Sources
+/// absentes keeps them, with their recordings, until an admin deletes them).
 async fn inputs(State(s): State<Shared>, CurrentUser(me): CurrentUser) -> ApiResult<Json<Value>> {
     require(me.is_admin())?;
     let l: Vec<Value> = s
         .recorders
-        .recs()
+        .shown()
         .into_iter()
         .filter_map(|r| {
             let c = r.config();
