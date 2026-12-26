@@ -49,7 +49,7 @@ pub fn only_seen(me: &User, list: Value, key: &str) -> Value {
 /// An event as this account receives it: the sources, their states and the programme cut down to
 /// its sources; the programme only for who may open the Control Room. None: not for it.
 fn for_me(me: &User, text: &str) -> Option<String> {
-    let all = me.is_admin() || crate::groups::sources_of(me).is_none();
+    let all = me.inputs.is_none() && (me.is_admin() || crate::groups::sources_of(me).is_none());
     let control = me.can("control.access");
     if all && control {
         return Some(text.to_string());

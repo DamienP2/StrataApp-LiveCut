@@ -5,9 +5,10 @@ icon = "scissors"
 port = 8101
 access = "/strata/access"
 settings = "/strata/settings"
+stations = ["inputs"]   # par poste (Core › Postes)
 
 [requires]
-core = ">=0.5.157, <1"
+core = ">=0.5.210, <1"
 
 [run]
 command = "bin/strata-livecut"

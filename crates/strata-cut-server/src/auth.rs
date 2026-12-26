@@ -42,6 +42,9 @@ pub struct User {
     pub rights: Option<Vec<String>>,
     /// The sources of the Core it may use (`X-Strata-Sources`); None: all of them.
     pub sources: Option<Vec<String>>,
+    /// The recorders its station has access to (`X-Strata-Station-Inputs`, Core › Stations), among
+    /// those of a source of the Core; None: all of them.
+    pub inputs: Option<Vec<String>>,
 }
 
 /// Un en-tête encodé en pourcentage.
@@ -107,6 +110,11 @@ impl User {
     /// La personne que le Core dit (None : pas d'en-têtes, la requête ne vient pas du Core).
     pub fn from_headers(h: &HeaderMap) -> Option<User> {
         let id = header(h, "x-strata-user-id").filter(|v| !v.is_empty())?;
+        let list = |k: &str| {
+            header(h, k)
+                .filter(|v| v.trim() != "*")
+                .map(|v| v.split(',').map(str::trim).filter(|x| !x.is_empty()).map(decode).collect())
+        };
         Some(User {
             id,
             username: decode(&header(h, "x-strata-user").unwrap_or_default()),
@@ -122,7 +130,8 @@ impl User {
             lang: header(h, "x-strata-lang").unwrap_or_default(),
             theme: header(h, "x-strata-theme").unwrap_or_default(),
             rights: header(h, "x-strata-rights").map(|v| v.split(',').map(str::trim).filter(|x| !x.is_empty()).map(str::to_string).collect()),
-            sources: header(h, "x-strata-sources").filter(|v| v.trim() != "*").map(|v| v.split(',').map(str::trim).filter(|x| !x.is_empty()).map(decode).collect()),
+            sources: list("x-strata-sources"),
+            inputs: list("x-strata-station-inputs"),
         })
     }
 
@@ -326,5 +335,12 @@ mod tests {
         );
         assert_eq!(u.role(), Role::Viewer);
         assert_eq!(decode("100%"), "100%");
+        assert_eq!(u.inputs, None);
+        h.insert("x-strata-station-inputs", "*".parse().unwrap());
+        assert_eq!(User::from_headers(&h).unwrap().inputs, None);
+        h.insert("x-strata-station-inputs", "r%C3%A91,r2".parse().unwrap());
+        assert_eq!(User::from_headers(&h).unwrap().inputs, Some(vec!["ré1".to_string(), "r2".to_string()]));
+        h.insert("x-strata-station-inputs", "".parse().unwrap());
+        assert_eq!(User::from_headers(&h).unwrap().inputs, Some(vec![]));
     }
 }

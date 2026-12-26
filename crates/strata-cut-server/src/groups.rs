@@ -179,8 +179,11 @@ fn key_of(recorder: &str) -> Option<String> {
 }
 
 /// May this account see this source (an admin: all)? The Core says which (`X-Strata-Sources`);
-/// an older Core: LiveCut's groups.
+/// an older Core: LiveCut's groups. And from this station, an admin too (`X-Strata-Station-Inputs`)?
 pub fn sees_source(me: &User, id: &str) -> bool {
+    if me.inputs.as_ref().is_some_and(|l| !l.iter().any(|x| x == id) && key_of(id).is_some()) {
+        return false;
+    }
     if me.is_admin() {
         return true;
     }
@@ -383,6 +386,10 @@ mod tests {
         assert_eq!(sources_of(&op), Some(vec!["a".to_string()]));
         assert_eq!(sources_of(&both), None, "a group with every source");
         assert!(may_stream_to(&st, "any"), "all by default");
+        // A station's recorders, an admin's too; one that no source of the Core feeds: everywhere.
+        set_source_keys(vec![("r1".into(), "k1".into()), ("r2".into(), "k2".into())]);
+        let boss = crate::auth::User { inputs: Some(vec!["r1".into()]), ..boss };
+        assert!(sees_source(&boss, "r1") && !sees_source(&boss, "r2") && sees_source(&boss, "url"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
