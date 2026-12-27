@@ -52,16 +52,49 @@ pub fn routes() -> Router<Shared> {
         .route("/api/storage", get(storage))
 }
 
-/// Sees the sources' pictures and what was recorded: from Extraction, the Régie or the Streamer.
+/// Sees the sources' pictures and what was recorded: from Extraction or the Régie.
 fn sees(me: &crate::auth::User, id: &str) -> bool {
-    (me.can("cut.view") || me.can("control.access") || me.can("stream.access")) && crate::groups::sees_source(me, id)
+    (me.can("cut.view") || me.can("control.access")) && crate::groups::sees_source(me, id)
+}
+
+/// Sets this recorder (an admin: any; else with its right, one of a source it sees).
+fn sets(me: &crate::auth::User, id: &str) -> bool {
+    me.is_admin() || (me.can("livecut.recorders") && crate::groups::sees_source(me, id))
+}
+
+/// Deletes this recorder or empties its loop (the same way).
+fn erases(me: &crate::auth::User, id: &str) -> bool {
+    me.is_admin() || (me.can("livecut.recorders.delete") && crate::groups::sees_source(me, id))
+}
+
+/// May this account set the recorder so (`now`: how it is; none: a new one)? Its settings are the
+/// recorders' right; the source it takes is one it sees; recording or not, all the time or during
+/// its slots, asks for the same rights as REC and Stop (`slots`: it may change each of its slots).
+fn may_set(me: &crate::auth::User, now: Option<&RecorderConfig>, new: &RecorderConfig, slots: bool) -> bool {
+    let takes = new.protocol != super::Protocol::Core || now.is_some_and(|n| n.protocol == new.protocol && n.url == new.url) || crate::groups::may_take(me, new.url.trim());
+    let rec = match (now.is_some_and(|n| n.enabled), new.enabled) {
+        (false, true) => me.can("control.rec.start"),
+        (true, false) => now.is_some_and(|n| may_stop_rec(me, &n.rec_by)),
+        _ => true,
+    };
+    takes && rec && now.is_none_or(|n| n.slots_off == new.slots_off || slots)
+}
+
+/// May this account stop a recording started by `by`: any, or its own.
+fn may_stop_rec(me: &crate::auth::User, by: &str) -> bool {
+    me.can("control.rec.stop") || (me.can("control.rec.stop.own") && by == me.id)
+}
+
+/// May this account change every programmed recording of this source (its own, the others')?
+fn may_slots(s: &Shared, me: &crate::auth::User, id: &str) -> bool {
+    s.recorders.schedules.all().iter().filter(|x| x.recorder == id).all(|x| may_change_slot(me, &x.by))
 }
 
 /// The Core's sources a recorder may record (Système › Sources): their key, name, kind, and
 /// whether the Core gives the stream as it was sent (recorded as it is) or its pictures in MXL.
 async fn core_sources(CurrentUser(me): CurrentUser) -> ApiResult<Json<Value>> {
-    require(me.is_admin())?;
-    let v = tokio::task::spawn_blocking(|| {
+    require(me.can("livecut.recorders"))?;
+    let v = tokio::task::spawn_blocking(move || {
         let core = crate::core::core();
         match core.sources() {
             Ok(list) => {
@@ -69,7 +102,7 @@ async fn core_sources(CurrentUser(me): CurrentUser) -> ApiResult<Json<Value>> {
                 let sources: Vec<Value> = list
                     .sources
                     .iter()
-                    .filter(|s| s.video.is_some())
+                    .filter(|s| s.video.is_some() && crate::groups::may_take(&me, &s.key))
                     .map(|s| json!({"key": s.key, "label": s.label, "kind": s.kind, "way": s.way, "onDemand": s.on_demand, "audio": s.audio.len(), "relay": relays.contains(&s.key)}))
                     .collect();
                 json!({ "reachable": true, "mxl": list.mxl.is_some(), "sources": sources })
@@ -93,7 +126,7 @@ async fn core_preview(
     CurrentUser(me): CurrentUser,
     Query(q): Query<KeyQuery>,
 ) -> ApiResult<Response> {
-    require(me.is_admin())?;
+    require(me.can("livecut.recorders") && crate::groups::may_take(&me, &q.key))?;
     let no_store = [(header::CACHE_CONTROL, "no-store")];
     Ok(match super::core_in::preview(&q.key).await {
         Ok((jpeg, format)) => (
@@ -126,7 +159,7 @@ async fn logo_get(
 
 /// A logo sent by the browser (the image itself as the body).
 async fn logo_put(State(s): State<Shared>, CurrentUser(me): CurrentUser, UrlPath(id): UrlPath<String>, body: axum::body::Bytes) -> ApiResult<StatusCode> {
-    require(me.is_admin())?;
+    require(sets(&me, &id))?;
     s.recorders.get(&id).ok_or_else(|| not_found("recorder"))?;
     super::logo::save(s.recorders.data_dir(), &id, &body).map_err(bad)?;
     super::logo::set_here(s.recorders.data_dir(), &id);
@@ -141,7 +174,7 @@ struct LogoUrl {
 
 /// A logo fetched from an address.
 async fn logo_url(State(s): State<Shared>, CurrentUser(me): CurrentUser, UrlPath(id): UrlPath<String>, Json(b): Json<LogoUrl>) -> ApiResult<StatusCode> {
-    require(me.is_admin())?;
+    require(sets(&me, &id))?;
     s.recorders.get(&id).ok_or_else(|| not_found("recorder"))?;
     let bytes = tokio::task::spawn_blocking(move || super::logo::fetch(&b.url)).await.map_err(internal)?.map_err(bad)?;
     super::logo::save(s.recorders.data_dir(), &id, &bytes).map_err(bad)?;
@@ -151,7 +184,7 @@ async fn logo_url(State(s): State<Shared>, CurrentUser(me): CurrentUser, UrlPath
 }
 
 async fn logo_delete(State(s): State<Shared>, CurrentUser(me): CurrentUser, UrlPath(id): UrlPath<String>) -> ApiResult<StatusCode> {
-    require(me.is_admin())?;
+    require(sets(&me, &id))?;
     s.recorders.get(&id).ok_or_else(|| not_found("recorder"))?;
     super::logo::remove(s.recorders.data_dir(), &id);
     super::logo::set_here(s.recorders.data_dir(), &id);
@@ -164,7 +197,7 @@ async fn list(State(s): State<Shared>, CurrentUser(me): CurrentUser) -> Json<Val
     if !crate::ws::may_open(&me) {
         return Json(Value::Array(Vec::new()));
     }
-    Json(crate::ws::only_seen(&me, s.recorders.list_json(me.is_admin()), "id"))
+    Json(crate::ws::only_seen(&me, s.recorders.list_json(me.can("livecut.recorders")), "id"))
 }
 
 #[derive(Deserialize)]
@@ -175,13 +208,16 @@ struct CopyOf {
 
 /// `?copyOf=<id>`: a duplicate, which keeps the original's passphrase (never sent to clients).
 async fn create(State(s): State<Shared>, CurrentUser(me): CurrentUser, Query(q): Query<CopyOf>, Json(mut c): Json<RecorderConfig>) -> ApiResult<Json<Value>> {
-    require(me.is_admin())?;
+    require(me.can("livecut.recorders") && q.copy_of.as_ref().is_none_or(|id| sets(&me, id)))?;
+    c.normalize();
     if c.passphrase == super::MASKED {
         c.passphrase = q.copy_of.as_ref().and_then(|id| s.recorders.get(id)).map(|r| r.config().passphrase).unwrap_or_default();
     }
     if c.cookies == super::MASKED {
         c.cookies = q.copy_of.as_ref().and_then(|id| s.recorders.get(id)).map(|r| r.config().cookies).unwrap_or_default();
     }
+    require(may_set(&me, None, &c, true))?;
+    c.rec_by = if c.enabled { me.id.clone() } else { String::new() };
     // Recording at once: is there room for it?
     if c.enabled {
         s.recorders.full.check(crate::full::LOOPS).map_err(bad)?;
@@ -192,13 +228,19 @@ async fn create(State(s): State<Shared>, CurrentUser(me): CurrentUser, Query(q):
 
 /// The recorder's window: a source tried before its recorder is made (a still, what it carries).
 async fn probe(State(s): State<Shared>, CurrentUser(me): CurrentUser, Json(c): Json<RecorderConfig>) -> ApiResult<Json<Value>> {
-    require(me.is_admin())?;
+    require(me.can("livecut.recorders") && (c.protocol != super::Protocol::Core || crate::groups::may_take(&me, c.url.trim())))?;
     super::probe::probe(&s.recorders, c).await.map(Json).map_err(bad)
 }
 
-async fn update(State(s): State<Shared>, CurrentUser(me): CurrentUser, UrlPath(id): UrlPath<String>, Json(c): Json<RecorderConfig>) -> ApiResult<Json<Value>> {
-    require(me.is_admin())?;
+async fn update(State(s): State<Shared>, CurrentUser(me): CurrentUser, UrlPath(id): UrlPath<String>, Json(mut c): Json<RecorderConfig>) -> ApiResult<Json<Value>> {
+    require(sets(&me, &id))?;
     let rec = s.recorders.get(&id).ok_or_else(|| not_found("recorder"))?;
+    let was = rec.config();
+    // As the recorder will be (a test pattern: never recorded), compared with what it is.
+    c.normalize();
+    require(may_set(&me, Some(&was), &c, may_slots(&s, &me, &id)))?;
+    // Who pressed REC: said here, never by the page.
+    c.rec_by = if c.enabled && !was.enabled { me.id.clone() } else { was.rec_by };
     guard_start(&s, &rec, &c)?;
     s.recorders.update(&id, c).map(Json).map_err(bad)
 }
@@ -220,7 +262,7 @@ fn guard_start(s: &Shared, rec: &super::Rec, new: &RecorderConfig) -> ApiResult<
 }
 
 async fn delete(State(s): State<Shared>, CurrentUser(me): CurrentUser, UrlPath(id): UrlPath<String>) -> ApiResult<StatusCode> {
-    require(me.is_admin())?;
+    require(erases(&me, &id))?;
     s.recorders.get(&id).ok_or_else(|| not_found("recorder"))?;
     // Its lives first: they would go on sending nothing until their input timed out.
     s.streams.end_source(&id);
@@ -241,14 +283,14 @@ struct Recording {
 
 /// The Streamer shows a test pattern (asked again every 10 s while it does).
 async fn demand(State(s): State<Shared>, CurrentUser(me): CurrentUser, UrlPath(id): UrlPath<String>) -> ApiResult<StatusCode> {
-    require(me.can("stream.access") && crate::groups::sees_source(&me, &id))?;
+    require(me.is_admin())?;
     s.recorders.demand(&id).map_err(|_| not_found("recorder"))?;
     Ok(StatusCode::NO_CONTENT)
 }
 
 /// Système › Sources: the sources' order (everywhere they are listed).
 async fn reorder(State(s): State<Shared>, CurrentUser(me): CurrentUser, Json(ids): Json<Vec<String>>) -> ApiResult<StatusCode> {
-    require(me.is_admin())?;
+    require(me.can("livecut.recorders"))?;
     s.recorders.reorder(&ids).map_err(bad)?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -263,10 +305,10 @@ async fn set_recording(State(s): State<Shared>, CurrentUser(me): CurrentUser, Ur
     let was = rec.config();
     let mut c = was.clone();
     // REC: who may start one. Stop: who may stop any, or this one if it pressed REC.
-    let may_stop = me.can("control.rec.stop") || (me.can("control.rec.stop.own") && was.rec_by == me.id);
+    let may_stop = may_stop_rec(&me, &was.rec_by);
     // The programmed recordings of this source: turning them off (OFF) or on again acts on each of
     // them, so it asks for the right on each (its own, or the others').
-    let may_slots = s.recorders.schedules.all().iter().filter(|x| x.recorder == id).all(|x| may_change_slot(&me, &x.by));
+    let may_slots = may_slots(&s, &me, &id);
     match b.mode.as_str() {
         "continuous" => {
             require(me.can("control.rec.start"))?;
@@ -402,7 +444,7 @@ async fn delete_slot(State(s): State<Shared>, CurrentUser(me): CurrentUser, UrlP
 
 /// Empties a recorder's loop (it goes on recording).
 async fn clear(State(s): State<Shared>, CurrentUser(me): CurrentUser, UrlPath(id): UrlPath<String>) -> ApiResult<Json<Value>> {
-    require(me.is_admin())?;
+    require(erases(&me, &id))?;
     let rec = s.recorders.get(&id).ok_or_else(|| not_found("recorder"))?;
     let m = s.recorders.clone();
     tokio::task::spawn_blocking(move || m.clear(&rec)).await.map_err(internal)?;
@@ -460,7 +502,7 @@ struct Window {
 /// What the player needs between two server times: per run, the proxy
 /// fragments and the original segments' clock (`map`: [t0, t1, wall0]).
 async fn media(State(s): State<Shared>, CurrentUser(me): CurrentUser, UrlPath(id): UrlPath<String>, Query(w): Query<Window>) -> ApiResult<Json<Value>> {
-    require((me.can("cut.view") || me.can("stream.access")) && crate::groups::sees_source(&me, &id))?;
+    require(me.can("cut.view") && crate::groups::sees_source(&me, &id))?;
     let rec = s.recorders.get(&id).ok_or_else(|| not_found("recorder"))?;
     let mut out = Vec::new();
     let mut inits: Vec<(usize, PathBuf, PathBuf)> = Vec::new();
@@ -534,7 +576,7 @@ async fn coverage(State(s): State<Shared>, CurrentUser(me): CurrentUser, UrlPath
 /// A file of the browser's proxy: `init.mp4` or a fragment `p<n>.m4s`, of the video, the first
 /// sound track (`audio`) or another one (`audio1` to `audio3`, numbered as the first's).
 async fn fragment(State(s): State<Shared>, CurrentUser(me): CurrentUser, UrlPath((id, run, track, file)): UrlPath<(String, String, String, String)>) -> ApiResult<Response> {
-    require((me.can("cut.view") || me.can("stream.access")) && crate::groups::sees_source(&me, &id))?;
+    require(me.can("cut.view") && crate::groups::sees_source(&me, &id))?;
     let rec = s.recorders.get(&id).ok_or_else(|| not_found("recorder"))?;
     // The fragment's number (none: the init segment); nothing else names a file.
     let n: Option<u32> = if file == "init.mp4" {
@@ -732,9 +774,10 @@ fn disk(path: &Path) -> Value {
     super::disk_space(path).map(|(total, free)| json!({"total": total, "free": free})).unwrap_or(Value::Null)
 }
 
-/// The disks of the loops and the clips, what each loop reserves and what fits.
+/// The disks of the loops and the clips, what each loop reserves and what fits (the disks and
+/// their folders: administrators only; the others: the recorders of the sources they see).
 async fn storage(State(s): State<Shared>, CurrentUser(me): CurrentUser) -> ApiResult<Json<Value>> {
-    require(me.is_admin())?;
+    require(me.can("livecut.recorders") || me.can("livecut.recorders.delete"))?;
     let m = s.recorders.clone();
     let clips_dir = s.clips.dir();
     let clips_of = s.clips.by_recorder();
@@ -753,7 +796,7 @@ async fn storage(State(s): State<Shared>, CurrentUser(me): CurrentUser) -> ApiRe
                 json!({
                     // What its programmed slots recorded, kept longer than its loop.
                     "programmedBytes": held.0, "programmed": held.1,
-                    "id": r.id, "name": c.name, "enabled": c.enabled, "loopHours": c.loop_hours,
+                    "id": r.id, "name": c.name, "enabled": c.enabled, "recBy": c.rec_by, "loopHours": c.loop_hours,
                     "expected": c.bitrate, "bitrate": st.bitrate, "bytes": st.bytes, "loopBytes": st.loop_bytes,
                     // Its full loop (and the bitrate it is reckoned at), whether it reserves it, and
                     // a source the Core no longer offers (it cannot record: it reserves nothing).
@@ -765,6 +808,9 @@ async fn storage(State(s): State<Shared>, CurrentUser(me): CurrentUser) -> ApiRe
                 })
             })
             .collect();
+        if !me.is_admin() {
+            return json!({ "capacity": m.loops_capacity(), "reserved": m.reserved(), "recorders": crate::ws::only_seen(&me, Value::Array(recorders), "id") });
+        }
         let clips_bytes = super::dir_size(&clips_dir);
         // The clips of recorders deleted since.
         let known: std::collections::HashSet<String> = m.recs().iter().map(|r| r.id.clone()).collect();
@@ -787,3 +833,51 @@ async fn storage(State(s): State<Shared>, CurrentUser(me): CurrentUser) -> ApiRe
     Ok(Json(v))
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn with(name: &str, r: &[&str]) -> crate::auth::User {
+        crate::auth::User { rights: Some(r.iter().map(|x| x.to_string()).collect()), ..crate::auth::test_user(name, false, &[]) }
+    }
+
+    #[test]
+    fn who_sets_and_who_erases_a_recorder() {
+        let sets_only = with("ana", &["livecut.recorders"]);
+        assert!(sets(&sets_only, "r") && !erases(&sets_only, "r"));
+        let erases_only = with("bob", &["livecut.recorders.delete"]);
+        assert!(!sets(&erases_only, "r") && erases(&erases_only, "r"));
+        assert!(!sets(&with("eve", &["control.rec.start", "cut.make"]), "r"));
+        // Only on the sources it sees; an admin, any.
+        let elsewhere = crate::auth::User { sources: Some(vec!["other".into()]), ..sets_only };
+        assert!(!sets(&elsewhere, "r"));
+        let boss = crate::auth::test_user("boss", true, &[]);
+        assert!(sets(&boss, "r") && erases(&boss, "r"));
+    }
+
+    /// The whole settings sent at once: each thing changed asks for its own right.
+    #[test]
+    fn a_whole_recorder_set_at_once() {
+        let was = RecorderConfig { id: "r".into(), url: "k1".into(), rec_by: "id-bob".into(), ..crate::recorder::blank_config() };
+        let ana = with("ana", &["livecut.recorders"]);
+        // Its loop, its bitrate: the right to set it is enough.
+        let loops = RecorderConfig { loop_hours: 6, bitrate: 12.0, ..was.clone() };
+        assert!(may_set(&ana, Some(&was), &loops, false));
+        // REC on through the settings: as REC.
+        let on = RecorderConfig { enabled: true, ..was.clone() };
+        assert!(!may_set(&ana, Some(&was), &on, true) && !may_set(&ana, None, &on, true));
+        assert!(may_set(&with("ana", &["livecut.recorders", "control.rec.start"]), Some(&was), &on, true));
+        // Off: as Stop (its own recording, or any).
+        assert!(!may_set(&with("ana", &["control.rec.stop.own"]), Some(&on), &was, true));
+        assert!(may_set(&with("bob", &["control.rec.stop.own"]), Some(&on), &was, true));
+        assert!(may_set(&with("ana", &["control.rec.stop"]), Some(&on), &was, true));
+        // Its slots turned off: who may change each of them.
+        let no_slots = RecorderConfig { slots_off: true, ..was.clone() };
+        assert!(!may_set(&ana, Some(&was), &no_slots, false) && may_set(&ana, Some(&was), &no_slots, true));
+        // Another source: one it sees.
+        let ana = crate::auth::User { sources: Some(vec!["k2".into()]), ..ana };
+        let to = |k: &str| RecorderConfig { url: k.into(), ..was.clone() };
+        assert!(may_set(&ana, Some(&was), &to("k1"), true) && may_set(&ana, Some(&was), &to("k2"), true) && !may_set(&ana, Some(&was), &to("k3"), true));
+    }
+}

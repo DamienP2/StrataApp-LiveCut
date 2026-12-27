@@ -25,7 +25,7 @@ import { Receiving, receiving } from '../ui/Receiving';
 import type { Programme, Recorder, Slot } from '../types';
 import { explainGuard } from '../ui/guard';
 import { showError } from '../ui/serverError';
-import { recWithLoop, sameNames, type Space } from '../ui/RecLoop';
+import { recWithLoop, sameNames, type Space, type SpaceRec } from '../ui/RecLoop';
 import { GoneSources } from './GoneSources';
 import { ClearLoops, fmtBytes } from './ClearLoops';
 
@@ -53,16 +53,19 @@ export function Schedule() {
   const mayStop = (r: Recorder) => can.has(user, 'control.rec.stop') || (can.has(user, 'control.rec.stop.own') && r.recBy === user?.id);
   const [slots, setSlots] = useState<Slot[] | null>(null);
   const [edit, setEdit] = useState<{ slot: Slot | null; initial?: Partial<Slot> } | null>(null);
-  // Emptying loops (administrators): all of them to choose from, or one source.
+  // Emptying loops (its right): all of them to choose from, or one source.
   const [clearing, setClearing] = useState<{ one?: string } | null>(null);
-  // The recorders whose source is no longer in the Core (administrators): shown nowhere else.
-  const isAdmin = can.admin(user);
+  // Deleting a recorder, emptying its loop: one right. The recorders whose source is no longer in
+  // the Core, for who may delete them: shown nowhere else.
+  const mayErase = can.has(user, 'livecut.recorders.delete');
   const [space, setSpace] = useState<Space | null>(null);
   const [goneOpen, setGoneOpen] = useState(false);
   const loadSpace = useCallback(() => {
-    if (isAdmin) api<Space>('GET', '/api/storage').then(setSpace, () => {});
-  }, [isAdmin]);
+    if (mayErase) api<Space>('GET', '/api/storage').then(setSpace, () => {});
+  }, [mayErase]);
   useEffect(loadSpace, [loadSpace, recorders]);
+  // Stopped for good: its programmed recordings turned off too (each asks for its right).
+  const mayStopGone = (r: SpaceRec) => (can.has(user, 'control.rec.stop') || (can.has(user, 'control.rec.stop.own') && r.recBy === user?.id)) && (r.slotsOff || (slots ?? []).filter((s) => s.recorder === r.id).every(mayEdit));
   const gone = space?.recorders.filter((r) => r.gone) ?? [];
   const load = useCallback(async () => {
     try {
@@ -106,7 +109,7 @@ export function Schedule() {
 
   return (
     <div className="sc-plan cr">
-      <TzWarning timezone={timezone} admin={admin} />
+      <TzWarning timezone={timezone} admin={can.admin(user)} />
       <div className="cr-body">
         {programmed.length === 0 ? (
           <div className="empty big">
@@ -127,7 +130,7 @@ export function Schedule() {
             onSelect={(r) => setSel(r.id)}
             onOpen={(slot) => setEdit({ slot })}
             onNew={(initial) => setEdit({ slot: null, initial })}
-            onClear={can.admin(user) ? (r) => setClearing({ one: r?.id }) : undefined}
+            onClear={mayErase ? (r) => setClearing({ one: r?.id }) : undefined}
           />
         )}
       </div>
@@ -151,7 +154,7 @@ export function Schedule() {
         <span className="spacer" />
         <span className="cr-hint">{t('Right click on a source: more actions')}</span>
       </nav>
-      {goneOpen && space && <GoneSources recorders={space.recorders} onChanged={loadSpace} onClose={() => setGoneOpen(false)} />}
+      {goneOpen && space && <GoneSources recorders={space.recorders} mayStop={mayStopGone} onChanged={loadSpace} onClose={() => setGoneOpen(false)} />}
       {clearing && <ClearLoops recorders={all} one={clearing.one} onClose={() => setClearing(null)} />}
       {edit && <SlotModal slot={edit.slot} initial={edit.initial} recorders={programmed} preset={null} names={names} timezone={timezone} admin={edit.slot ? mayEdit(edit.slot) : admin} onClose={() => setEdit(null)} />}
     </div>

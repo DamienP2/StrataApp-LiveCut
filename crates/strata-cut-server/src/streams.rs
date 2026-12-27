@@ -89,16 +89,6 @@ impl Destination {
         v["host"] = json!(self.host());
         v
     }
-    /// For an operator: what the Streamer shows, and what the admin handed over.
-    fn for_operator(&self) -> Value {
-        json!({
-            "id": self.id, "name": self.name, "protocol": self.protocol, "host": self.host(),
-            "keyLive": self.key_live, "exposeUrl": self.expose_url, "exposeBitrate": self.expose_bitrate,
-            "encode": self.encode, "height": self.height,
-            "url": if self.expose_url { json!(self.url) } else { Value::Null },
-            "videoKbps": if self.expose_bitrate || self.encode == "h264" { json!(self.video_kbps) } else { Value::Null },
-        })
-    }
 }
 
 /// What a live gives: the stream key of this live (a destination without one in the Core).
@@ -416,14 +406,9 @@ impl Streams {
         self.begin_live(&Live { destination: dest_id.into(), source: source.into(), overrides: o.clone(), by: who.username.clone(), by_id: who.id.clone(), token: rand_key() }, false)
     }
 
-    /// Who started the live to this destination (account id), if one is under way.
-    pub fn started_by(&self, dest_id: &str) -> Option<String> {
-        self.sessions.lock().unwrap().get(dest_id).map(|x| x.by_id.clone())
-    }
-
-    /// The lives of a source: their destination and who started them.
-    pub fn of_source(&self, source: &str) -> Vec<(String, String)> {
-        self.sessions.lock().unwrap().values().filter(|x| x.source == source).map(|x| (x.dest.clone(), x.by_id.clone())).collect()
+    /// The lives of a source: their destination.
+    pub fn of_source(&self, source: &str) -> Vec<String> {
+        self.sessions.lock().unwrap().values().filter(|x| x.source == source).map(|x| x.dest.clone()).collect()
     }
 
     fn begin_live(self: &Arc<Self>, live: &Live, resumed: bool) -> Result<(), String> {
@@ -891,37 +876,23 @@ pub fn routes() -> Router<Shared> {
         .route("/api/streams/stop", post(stop_source))
 }
 
-/// Admins: the destinations (their secrets masked). Operators: what the Streamer shows.
+/// The lives are Strata Restream's now: here, the administrators only (no right of LiveCut gives
+/// them). The destinations, their secrets masked.
 async fn list(State(s): State<Shared>, CurrentUser(me): CurrentUser) -> ApiResult<Json<Value>> {
-    require(me.can("stream.access"))?;
+    require(me.is_admin())?;
     if core_destinations().is_none() {
         return Err(bad("update Strata Core: it does not give the destinations reserved for the apps"));
     }
-    let all = s.streams.list();
-    Ok(Json(Value::Array(all.iter().filter(|d| crate::groups::may_stream_to(&me, &d.id)).map(|d| if me.is_admin() { d.public() } else { d.for_operator() }).collect())))
-}
-
-/// May this account stream: at all, and to this destination (its groups say which).
-fn may_stream(me: &crate::auth::User, dest: &str) -> bool {
-    (me.can("stream.run.own") || me.can("stream.run.all")) && crate::groups::may_stream_to(me, dest)
-}
-
-/// May this account stop this live: any, or its own.
-fn may_stop(me: &crate::auth::User, by: &str) -> bool {
-    me.can("stream.run.all") || (me.can("stream.run.own") && by == me.id)
+    Ok(Json(Value::Array(s.streams.list().iter().map(|d| d.public()).collect())))
 }
 
 async fn streams(State(s): State<Shared>, CurrentUser(me): CurrentUser) -> ApiResult<Json<Value>> {
-    require(me.can("stream.access"))?;
+    require(me.is_admin())?;
     Ok(Json(s.streams.json()))
 }
 
 async fn start(State(s): State<Shared>, CurrentUser(me): CurrentUser, Json(b): Json<StartBody>) -> ApiResult<Json<Value>> {
-    require(may_stream(&me, &b.destination) && crate::groups::sees_source(&me, &b.source))?;
-    // A live under way there: replaced only by who may stop it.
-    if let Some(by) = s.streams.started_by(&b.destination) {
-        require(may_stop(&me, &by))?;
-    }
+    require(me.is_admin() && crate::groups::sees_source(&me, &b.source))?;
     if let Some(cost) = s.streams.cost(&b.destination, &b.source, &b.overrides).map_err(bad)? {
         crate::limits::check(&s, &cost)?;
     }
@@ -930,24 +901,18 @@ async fn start(State(s): State<Shared>, CurrentUser(me): CurrentUser, Json(b): J
 }
 
 async fn stop(State(s): State<Shared>, CurrentUser(me): CurrentUser, UrlPath(dest): UrlPath<String>) -> ApiResult<Json<Value>> {
-    match s.streams.started_by(&dest) {
-        Some(by) => require(may_stop(&me, &by))?,
-        // A live that could not start: cleared by who may stream.
-        None => require(me.can("stream.run.own") || me.can("stream.run.all"))?,
-    }
+    require(me.is_admin())?;
     if s.streams.end(&dest) {
         tracing::info!("{} stops the stream to {dest}", me.username);
     }
     Ok(Json(json!({"ok": true})))
 }
 
-/// Every stream of a source ("Tout arrêter") this account may stop.
+/// Every stream of a source ("Tout arrêter").
 async fn stop_source(State(s): State<Shared>, CurrentUser(me): CurrentUser, Json(b): Json<StopSource>) -> ApiResult<Json<Value>> {
-    require(me.can("stream.run.own") || me.can("stream.run.all"))?;
-    for (dest, by) in s.streams.of_source(&b.source) {
-        if may_stop(&me, &by) {
-            s.streams.end(&dest);
-        }
+    require(me.is_admin())?;
+    for dest in s.streams.of_source(&b.source) {
+        s.streams.end(&dest);
     }
     Ok(Json(json!({"ok": true})))
 }
@@ -1025,6 +990,6 @@ mod tests {
         d.key = "supersecret".into();
         let m = hide("Error opening output rtmp://live.example.com/app/supersecret: I/O error", &d);
         assert!(!m.contains("supersecret"));
-        assert!(d.public()["key"] == MASKED && d.for_operator().get("key").is_none());
+        assert!(d.public()["key"] == MASKED);
     }
 }

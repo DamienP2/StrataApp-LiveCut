@@ -89,8 +89,8 @@ pub fn is_reconnect(json: &str) -> bool {
 pub fn reaches(a: &Audience, u: &User) -> bool {
     match a {
         Audience::All => true,
-        Audience::Admins => u.is_admin(),
-        Audience::NotAdmins => !u.is_admin(),
+        Audience::Setters => u.can("livecut.recorders"),
+        Audience::NotSetters => !u.can("livecut.recorders"),
         Audience::Jobs => true,
     }
 }
@@ -173,7 +173,7 @@ mod tests {
         let admin = crate::auth::test_user("a", true, &[]);
         let viewer = crate::auth::test_user("v", false, &[]);
         assert!(reaches(&Audience::All, &viewer));
-        assert!(reaches(&Audience::Admins, &admin) && !reaches(&Audience::Admins, &viewer));
-        assert!(reaches(&Audience::NotAdmins, &viewer) && !reaches(&Audience::NotAdmins, &admin));
+        assert!(reaches(&Audience::Setters, &admin) && !reaches(&Audience::Setters, &viewer));
+        assert!(reaches(&Audience::NotSetters, &viewer) && !reaches(&Audience::NotSetters, &admin));
     }
 }

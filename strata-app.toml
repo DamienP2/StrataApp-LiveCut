@@ -8,7 +8,7 @@ settings = "/strata/settings"
 stations = ["inputs"]   # par poste (Core › Postes)
 
 [requires]
-core = ">=0.5.210, <1"
+core = ">=0.5.222, <1"
 
 [run]
 command = "bin/strata-livecut"
@@ -89,9 +89,21 @@ group = "Extraction"
 name = "Faire des clips"
 
 [[rights]]
+id = "cut.cancel"
+group = "Extraction"
+name = "Annuler et relancer les clips des autres"
+was = ["cut.make"]
+
+[[rights]]
 id = "cut.send"
 group = "Extraction"
 name = "Envoyer vers les serveurs de stockage"
+
+[[rights]]
+id = "cut.newsroom"
+group = "Extraction"
+name = "Livrer un clip à Newsroom"
+was = ["clips.own.share"]
 
 [[rights]]
 id = "clips.access"
@@ -150,6 +162,16 @@ name = "Ceux des autres : envoyer"
 id = "clips.all.delete"
 group = "Clips"
 name = "Ceux des autres : supprimer"
+
+[[rights]]
+id = "livecut.recorders"
+group = "Réglages"
+name = "Ajouter et régler les enregistreurs"
+
+[[rights]]
+id = "livecut.recorders.delete"
+group = "Réglages"
+name = "Supprimer un enregistreur ou vider sa boucle"
 
 [scopes]
 sources = true

@@ -145,7 +145,7 @@ fn flow(s: &AppState, u: &Use) -> Value {
         Some(("streamer", id)) => {
             v["kind"] = json!("streamer");
             v["id"] = json!(id);
-            let lives: Vec<String> = s.streams.of_source(id).into_iter().map(|(d, _)| s.streams.get(&d).map(|x| x.name).unwrap_or(d)).collect();
+            let lives: Vec<String> = s.streams.of_source(id).into_iter().map(|d| s.streams.get(&d).map(|x| x.name).unwrap_or(d)).collect();
             v["leftover"] = json!(lives.is_empty() && u.cores > 0.05);
             v["lives"] = json!(lives);
         }

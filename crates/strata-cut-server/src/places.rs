@@ -271,16 +271,19 @@ struct Deliver {
     clip: String,
 }
 
+/// May this account deliver this clip: with the right to deliver, its own, or another's it may
+/// share (delivered, a clip is shared with everyone).
+fn may_deliver(me: &crate::auth::User, clip: &crate::clips::Clip) -> bool {
+    me.can("cut.newsroom") && (clip.mine(me) || clip.may(me, &crate::groups::of(me), "share"))
+}
+
 /// Delivers a clip to a place (the clip is then shared with everyone), or takes it back.
 async fn deliver(State(s): State<Shared>, CurrentUser(me): CurrentUser, UrlPath(id): UrlPath<String>, Json(b): Json<Deliver>) -> ApiResult<StatusCode> {
-    require(me.can("clips.access"))?;
+    require(me.can("clips.access") && me.can("cut.newsroom"))?;
     let ps = places(&s);
     if !b.clip.is_empty() {
         let clip = s.clips.get(&b.clip).ok_or_else(|| not_found("clip"))?;
-        let groups = crate::groups::of(&me);
-        if !clip.may(&me, &groups, "share") {
-            return Err((StatusCode::FORBIDDEN, "you do not have the rights for this".into()));
-        }
+        require(may_deliver(&me, &clip))?;
         s.clips.share_with_all(&clip.id);
     }
     {
@@ -379,5 +382,24 @@ pub async fn run(s: Shared) {
                 said.insert(key, ready);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn who_delivers_a_clip() {
+        let with = |r: &[&str]| crate::auth::User { rights: Some(r.iter().map(|x| x.to_string()).collect()), ..crate::auth::test_user("ana", false, &[]) };
+        let clip = |owner: &str| -> crate::clips::Clip {
+            serde_json::from_value(json!({"id": "c", "name": "x", "recorder": "r", "recorderName": "R", "start": 0, "frames": 1, "fpsNum": 25, "fpsDen": 1, "format": "master", "size": 1, "createdAt": 1, "createdBy": "x", "owner": owner})).unwrap()
+        };
+        // Its own: the right to deliver, not the one to share.
+        assert!(may_deliver(&with(&["cut.newsroom"]), &clip("id-ana")));
+        assert!(!may_deliver(&with(&["clips.own.share"]), &clip("id-ana")));
+        // Another's: it is shared with everyone, so it asks for the right to share it too.
+        assert!(!may_deliver(&with(&["cut.newsroom", "clips.all.view"]), &clip("id-bob")));
+        assert!(may_deliver(&with(&["cut.newsroom", "clips.all.share"]), &clip("id-bob")));
     }
 }

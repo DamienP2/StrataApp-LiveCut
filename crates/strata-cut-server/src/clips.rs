@@ -1385,10 +1385,15 @@ async fn remove(State(s): State<Shared>, CurrentUser(me): CurrentUser, UrlPath(i
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// May this account cancel this extraction or make it again: its own, as who makes clips; the
+/// others' with their right, on a source it sees.
+fn may_drop(me: &crate::auth::User, by: &str, recorder: &str) -> bool {
+    me.is_admin() || if by == me.id { me.can_extract() } else { me.can("cut.cancel") && crate::groups::sees_source(me, recorder) }
+}
+
 async fn cancel(State(s): State<Shared>, CurrentUser(me): CurrentUser, UrlPath(id): UrlPath<String>) -> ApiResult<StatusCode> {
-    require(me.can_extract())?;
-    let (state, by) = s.clips.jobs.lock().unwrap().iter().find(|j| j.id == id).map(|j| (j.state, j.by_id.clone())).ok_or_else(|| not_found("job"))?;
-    if by != me.id && !me.is_admin() {
+    let (state, by, recorder) = s.clips.jobs.lock().unwrap().iter().find(|j| j.id == id).map(|j| (j.state, j.by_id.clone(), j.recorder.clone())).ok_or_else(|| not_found("job"))?;
+    if !may_drop(&me, &by, &recorder) {
         return Err((StatusCode::FORBIDDEN, "only the one who asked for this clip can cancel it".into()));
     }
     match state {
@@ -1402,18 +1407,20 @@ async fn cancel(State(s): State<Shared>, CurrentUser(me): CurrentUser, UrlPath(i
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// A failed extraction made again, as it was asked (by whom asked it, or an admin), in its place.
+/// A failed extraction made again, as it was asked (by whom asked it, or who may for the others),
+/// in its place.
 async fn retry(State(s): State<Shared>, CurrentUser(me): CurrentUser, UrlPath(id): UrlPath<String>) -> ApiResult<(StatusCode, Json<Value>)> {
-    require(me.can_extract())?;
     let job = s.clips.jobs.lock().unwrap().iter().find(|j| j.id == id).cloned().ok_or_else(|| not_found("job"))?;
-    if job.by_id != me.id && !me.is_admin() {
+    if !may_drop(&me, &job.by_id, &job.req.recorder) {
         return Err((StatusCode::FORBIDDEN, "only the one who asked for this clip can try it again".into()));
     }
     if job.state != JobState::Error {
         return Err(bad("this extraction did not fail"));
     }
     require(crate::groups::sees_source(&me, &job.req.recorder))?;
-    if job.req.send_to.iter().any(|t| !s.sends.target(t).is_some_and(|t| t.extract_to(&me))) {
+    // Sent to the servers chosen when it was asked: its own, if it still may; another's, as its
+    // maker was allowed to.
+    if job.req.send_to.iter().any(|t| !s.sends.target(t).is_some_and(|t| job.by_id != me.id || t.extract_to(&me))) {
         return Err((StatusCode::FORBIDDEN, "you do not have the rights for this".into()));
     }
     let job = s.clips.queue(job.req, &job.by, &job.by_id, Some(id)).map_err(bad)?;
@@ -1610,6 +1617,21 @@ mod tests {
         assert_eq!(code(verdict(&c, &bob_r, "view")), None);
         assert_eq!(code(verdict(&c, &bob_r, "delete")), Some(StatusCode::FORBIDDEN));
         assert_eq!(code(verdict(&old, &bob_r, "view")), Some(StatusCode::NOT_FOUND));
+    }
+
+    #[test]
+    fn whose_extraction_one_may_cancel() {
+        let u = |name: &str, r: &[&str]| crate::auth::User { rights: Some(r.iter().map(|x| x.to_string()).collect()), ..crate::auth::test_user(name, false, &[]) };
+        let ana = u("ana", &["cut.make"]);
+        // Its own with the right to make clips, not the others'.
+        assert!(may_drop(&ana, &ana.id, "r") && !may_drop(&ana, "id-bob", "r"));
+        // The others' with theirs, which does not give its own.
+        let eve = u("eve", &["cut.cancel"]);
+        assert!(may_drop(&eve, "id-bob", "r") && !may_drop(&eve, &eve.id, "r"));
+        // Never on a source it does not see.
+        let eve = crate::auth::User { sources: Some(vec!["other".into()]), ..eve };
+        assert!(!may_drop(&eve, "id-bob", "r"));
+        assert!(may_drop(&crate::auth::test_user("boss", true, &[]), "id-bob", "r"));
     }
 
     #[test]

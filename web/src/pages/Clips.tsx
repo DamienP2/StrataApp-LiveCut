@@ -177,6 +177,8 @@ export function Clips() {
   const mayDelete = (c: Clip) => admin || !!c.may?.delete;
   const mayDownload = (c: Clip) => admin || !!c.may?.download;
   const mayUpload = (c: Clip) => admin || !!c.may?.upload;
+  // Delivering a clip to the newsroom: its own, or another's it may share (it is then shared).
+  const mayDeliver = can.has(user, 'cut.newsroom');
 
   const toggle = (ids: string[], on: boolean) =>
     setPicked((p) => {
@@ -259,12 +261,12 @@ export function Clips() {
       showError(e);
     }
   };
-  /** The clips to deliver: its videos it may share, the newest first. */
+  /** The clips to deliver: its videos (and the others' it may share), the newest first. */
   const deliverMenu = (e: React.MouseEvent, place: string) =>
     openContextMenu(
       e,
       all
-        .filter((c) => (c.kind ?? 'video') === 'video' && mayShare(c))
+        .filter((c) => (c.kind ?? 'video') === 'video' && (c.mine || mayShare(c)))
         .sort((a, b) => b.createdAt - a.createdAt)
         .slice(0, 40)
         .map((c) => ({ label: c.name, side: duration(c.frames, fpsOf(c.fpsNum, c.fpsDen)), onClick: () => void deliver(place, c.id) })),
@@ -286,12 +288,12 @@ export function Clips() {
           <Clapperboard size={13} /> {t('Extract')}
         </button>
       )}
-      {x.place && !x.ready && (
+      {mayDeliver && x.place && !x.ready && (
         <button type="button" className="btn ghost" onClick={(e) => deliverMenu(e, x.place!)}>
           <Upload size={13} /> {t('Deliver')} ▾
         </button>
       )}
-      {x.place && x.ready && (
+      {mayDeliver && x.place && x.ready && (
         <button type="button" className="btn ghost" onClick={() => void deliver(x.place!, '')}>
           {t('Take back')}
         </button>
@@ -351,7 +353,7 @@ export function Clips() {
     const failed = j.state === 'error';
     const waiting = j.state === 'queued' || (j.state === 'running' && !!j.gpuWait);
     const pct = j.state === 'done' ? 100 : Math.round(j.progress * 100);
-    const mayAct = !!j.mine || admin;
+    const mayAct = j.mine ? can.extract(user) : can.has(user, 'cut.cancel');
     const acts = !mayAct
       ? []
       : failed

@@ -36,7 +36,7 @@ impl AppState {
     pub fn app_hello(&self, me: &crate::auth::User) -> serde_json::Map<String, Value> {
         let mut m = serde_json::Map::new();
         // Only its sources (and their states): the others are not shown to it anywhere.
-        m.insert("recorders".into(), crate::ws::only_seen(me, self.recorders.list_json(me.is_admin()), "id"));
+        m.insert("recorders".into(), crate::ws::only_seen(me, self.recorders.list_json(me.can("livecut.recorders")), "id"));
         m.insert("status".into(), crate::ws::only_seen(me, self.recorders.status_json(), "id"));
         m.insert("jobs".into(), self.clips.jobs_json(me));
         m.insert("full".into(), json!(self.recorders.full.list()));
@@ -54,9 +54,10 @@ impl AppState {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Audience {
     All,
-    Admins,
-    /// Every account but the admins.
-    NotAdmins,
+    /// Who may set the recorders (their addresses in full).
+    Setters,
+    /// Every other account.
+    NotSetters,
     /// Each account its own extractions (an admin: all): the list is made for each.
     Jobs,
 }

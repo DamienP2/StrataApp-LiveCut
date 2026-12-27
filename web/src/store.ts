@@ -17,7 +17,7 @@ export interface PublicUser {
   theme: string;
   sso: boolean;
   roleFixed: boolean;
-  /** What its groups let it do (Système › Accès › Autorisations): "extract.cut", "stream.run"… */
+  /** What its groups let it do (Système › Accès › Autorisations): "cut.make", "clips.own.share"… */
   perms?: string[];
   /** The groups it is in. */
   groups?: string[];

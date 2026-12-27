@@ -32,14 +32,37 @@ LiveCut est un connecteur vidéo de la rédaction (`[mos] kind = "video"`, par l
 - les clips partagés avec tout le monde sont des objets MOS, avec leur lecture et leur image ;
 - la rédaction réserve des places (« vidéo à fournir », `POST /strata/mos/create`) ;
 - *Clips › Rédaction* : les vidéos de chaque conducteur dans l'ordre, livrées ou manquantes ;
-  « Livrer » remplit une place avec un de ses clips (alors partagé avec tout le monde) ;
+  « Livrer » remplit une place avec un de ses clips (alors partagé avec tout le monde), « Reprendre »
+  la vide : le droit *Livrer un clip à Newsroom* (`cut.newsroom`) ; le clip d'un autre demande en
+  plus de pouvoir le partager ;
 - chaque vidéo d'un conducteur est dite prête ou non à la rédaction (`POST /api/mos/stat` du Core).
 
 ## Réglages
 
-Ce qui est propre à LiveCut (onglet *Réglages*, administrateurs) : par source, la boucle et le débit
-d'enregistrement ; le stockage ; les serveurs de fichiers où partent les extraits ; ce que chaque
-groupe du Core peut faire (groupes, droits) ; le délai du direct affiché et la garde des ressources.
+Ce qui est propre à LiveCut (onglet *Réglages* du Core, administrateurs) : le stockage ; les serveurs
+de fichiers où partent les extraits ; ce que chaque groupe du Core peut faire (groupes, droits) ; le
+délai du direct affiché et la garde des ressources.
+
+## Droits
+
+Ils sont dans la fiche (`strata-app.toml`, `[[rights]]`) et se donnent aux groupes dans le Core ; un
+administrateur les a tous. Chaque requête demande celui de son geste :
+
+- **Control Room** : `control.access` (la page), `control.rec.start`, `control.rec.stop` (toutes) ou
+  `control.rec.stop.own` (les siennes), `control.slots.own` et `control.slots.all` (la programmation).
+- **Extraction** : `cut.access` (la page), `cut.view`, `cut.make` (faire un clip, annuler ou relancer
+  les siens, piloter une page web), `cut.cancel` (annuler, ranger et relancer ceux des autres, sur une
+  source qu'on voit), `cut.send`, `cut.newsroom`.
+- **Clips** : `clips.access` (la page), `clips.own.*` et `clips.all.*` (voir, télécharger, partager,
+  envoyer, supprimer).
+- **Réglages** : `livecut.recorders` (ajouter, régler, ordonner les enregistreurs, leur logo),
+  `livecut.recorders.delete` (supprimer un enregistreur, vider sa boucle, les *Sources absentes*). Les
+  réglages d'un enregistreur envoyés d'un coup (`PUT /api/recorders/<id>`) demandent aussi le droit de
+  lancer ou d'arrêter l'enregistrement quand ils le changent.
+
+Restent aux administrateurs : les réglages de l'appli (dans le Core), les serveurs de fichiers, les
+ressources, et ce qui reste ici des lives (`/api/streams`, `/api/program`, `/api/slates`), que Strata
+Restream a repris.
 
 ## Ce que fait le Core (et plus LiveCut)
 

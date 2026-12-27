@@ -1758,20 +1758,20 @@ impl Manager {
     }
 
     fn list_changed(&self) {
-        self.events.send(Audience::Admins, json!({"type": "recorders", "recorders": self.list_json(true)}));
-        self.events.send(Audience::NotAdmins, json!({"type": "recorders", "recorders": self.list_json(false)}));
+        self.events.send(Audience::Setters, json!({"type": "recorders", "recorders": self.list_json(true)}));
+        self.events.send(Audience::NotSetters, json!({"type": "recorders", "recorders": self.list_json(false)}));
     }
 
-    /// The sources, for an admin; for the others, their addresses without what may be secret
+    /// The sources, for who may set them (`full`); for the others, their addresses without what may be secret
     /// (a stream key in the path, a token in the query, a user and password, the path an encoder
     /// publishes to).
-    pub fn list_json(&self, admin: bool) -> Value {
+    pub fn list_json(&self, full: bool) -> Value {
         Value::Array(
             self.shown()
                 .iter()
                 .map(|r| {
                     let mut v = r.config().public();
-                    if !admin {
+                    if !full {
                         v["url"] = json!(only_host(&r.config().url));
                         // The path an encoder publishes to (RTMP listener): its stream key.
                         v["path"] = json!("");

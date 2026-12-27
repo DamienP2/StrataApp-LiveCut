@@ -25,6 +25,10 @@ export interface SpaceRec {
   id: string;
   name: string;
   enabled: boolean;
+  /** Who pressed REC last. */
+  recBy: string;
+  /** Not recorded during its programmed slots either. */
+  slotsOff: boolean;
   loopHours: number;
   /** Its full loop, bytes, and the bitrate it is reckoned at (Mb/s). */
   need: number;

@@ -1,4 +1,4 @@
-// Control Room › Sources absentes (administrateurs) : les enregistreurs dont la source n'est plus
+// Control Room › Sources absentes (qui peut supprimer un enregistreur) : les enregistreurs dont la source n'est plus
 // dans le Core (coupée ou retirée là-bas). Montrés nulle part ailleurs : ici on les arrête ou on
 // les supprime (leur boucle avec eux ; leurs extraits restent).
 import { useState } from 'react';
@@ -10,7 +10,7 @@ import { showError } from '../ui/serverError';
 import { sameNames, type SpaceRec } from '../ui/RecLoop';
 import { fmtBytes } from './ClearLoops';
 
-export function GoneSources({ recorders, onChanged, onClose }: { recorders: SpaceRec[]; onChanged: () => void; onClose: () => void }) {
+export function GoneSources({ recorders, mayStop, onChanged, onClose }: { recorders: SpaceRec[]; mayStop: (r: SpaceRec) => boolean; onChanged: () => void; onClose: () => void }) {
   const [busy, setBusy] = useState('');
   const gone = recorders.filter((r) => r.gone).sort((a, b) => Number(b.enabled) - Number(a.enabled) || b.bytes - a.bytes || a.name.localeCompare(b.name));
   const twice = sameNames(recorders.map((r) => r.name));
@@ -73,7 +73,7 @@ export function GoneSources({ recorders, onChanged, onClose }: { recorders: Spac
                   <b>{fmtBytes(r.bytes)}</b>
                 </span>
                 <span className="gs-acts">
-                  {r.enabled && (
+                  {r.enabled && mayStop(r) && (
                     <button type="button" className="btn small" disabled={!!busy} onClick={() => void act(r, false)}>
                       <Square size={12} /> {t('Stop')}
                     </button>

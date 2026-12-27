@@ -1,7 +1,6 @@
 //! Groups (Système › Accès › Groupes): the groups of the Core (made, named and filled in the
 //! Core, its directory included), and what each lets its members do in LiveCut
-//! (`crate::roles::PERMS`), the sources they see, the file servers they send to, the Streamer's
-//! destinations they stream to — kept in `groups.json`, by the Core group's id. An account gets
+//! (`crate::roles::PERMS`), the sources they see, the file servers they send to — kept in `groups.json`, by the Core group's id. An account gets
 //! what each of its groups gives; an admin (of the servers), all. Every account can read the
 //! groups' names (to share a clip with one); admins set what they give.
 use std::{
@@ -39,15 +38,12 @@ pub struct Group {
     /// Always false (the groups are the Core's): kept for the interface.
     #[serde(default, skip_deserializing)]
     pub base: bool,
-    /// The sources its members see (Control Room, Cut, Streamer).
+    /// The sources its members see (Control Room, Cut).
     #[serde(default)]
     pub sources: Scope,
     /// The file servers its members may send clips to.
     #[serde(default)]
     pub sends: Scope,
-    /// The Streamer's destinations its members may stream to.
-    #[serde(default)]
-    pub dests: Scope,
 }
 
 /// All of them, or these only.
@@ -169,6 +165,11 @@ fn any_of(user: &User, f: impl Fn(&Group) -> bool) -> bool {
 /// The key of the Core's source each recorder reads (`set_source_keys`).
 static KEYS: RwLock<Vec<(String, String)>> = RwLock::new(Vec::new());
 
+/// May this account take this source of the Core (its key), for a recorder it makes or sets?
+pub fn may_take(me: &User, key: &str) -> bool {
+    me.is_admin() || me.sources.as_ref().is_none_or(|l| l.iter().any(|k| k == key))
+}
+
 /// The recorders and the Core's sources they read: (recorder id, source key).
 pub fn set_source_keys(keys: Vec<(String, String)>) {
     *KEYS.write().unwrap() = keys;
@@ -224,11 +225,6 @@ pub fn may_send_to(me: &User, target: &str) -> bool {
     me.is_admin() || any_of(me, |g| g.sends.has(target))
 }
 
-/// May this account stream to this destination (the right to stream apart)?
-pub fn may_stream_to(me: &User, dest: &str) -> bool {
-    me.is_admin() || any_of(me, |g| g.dests.has(dest))
-}
-
 static WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn save(all: Vec<Group>) -> Result<(), String> {
@@ -264,8 +260,6 @@ struct Body {
     sources: Option<Scope>,
     #[serde(default)]
     sends: Option<Scope>,
-    #[serde(default)]
-    dests: Option<Scope>,
 }
 
 pub fn routes() -> Router<Shared> {
@@ -287,7 +281,7 @@ async fn get_all(State(s): State<Shared>, CurrentUser(me): CurrentUser) -> Json<
         for g in &mut all {
             g.members.retain(|m| *m == me.id);
             g.rights.clear();
-            (g.sources, g.sends, g.dests) = Default::default();
+            (g.sources, g.sends) = Default::default();
         }
     }
     Json(all)
@@ -316,7 +310,6 @@ async fn update(
     for (to, from) in [
         (&mut g.sources, &b.sources),
         (&mut g.sends, &b.sends),
-        (&mut g.dests, &b.dests),
     ] {
         if let Some(x) = from {
             *to = x.clone();
@@ -365,7 +358,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(
             path(&dir),
-            r#"[{"id":"g-op","name":"Op","rights":["extract.cut","extract.send","stream.view"],"sources":{"all":false,"ids":["a"]}},{"id":"g-st","rights":["stream.run"]}]"#,
+            r#"[{"id":"g-op","name":"Op","rights":["extract.cut","extract.send"],"sources":{"all":false,"ids":["a"]}},{"id":"g-st","rights":["x.unknown"]}]"#,
         )
         .unwrap();
         load(&dir);
@@ -375,17 +368,16 @@ mod tests {
         let boss = crate::auth::test_user("boss", true, &[]);
         let none = crate::auth::test_user("none", false, &["unknown"]);
         assert!(
-            op.can("cut.make") && op.can("cut.send") && !op.can("stream.run.own"),
+            op.can("cut.make") && op.can("cut.send") && !op.can("cut.newsroom"),
             "older rights upgraded"
         );
-        // The Streamer's rights are Strata Restream's now: none here.
-        assert!(!st.can("stream.run.own") && !st.can("cut.make"));
+        // A right that is not LiveCut's: none here.
+        assert!(!st.can("x.unknown") && !st.can("cut.make"));
         assert!(boss.can("clips.all.delete") && sees_source(&boss, "z"));
         assert!(!none.can("cut.access") && !sees_source(&none, "a"));
         assert!(sees_source(&op, "a") && !sees_source(&op, "b"));
         assert_eq!(sources_of(&op), Some(vec!["a".to_string()]));
         assert_eq!(sources_of(&both), None, "a group with every source");
-        assert!(may_stream_to(&st, "any"), "all by default");
         // A station's recorders, an admin's too; one that no source of the Core feeds: everywhere.
         set_source_keys(vec![("r1".into(), "k1".into()), ("r2".into(), "k2".into())]);
         let boss = crate::auth::User { inputs: Some(vec!["r1".into()]), ..boss };
